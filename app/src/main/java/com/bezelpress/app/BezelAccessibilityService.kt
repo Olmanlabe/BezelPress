@@ -43,6 +43,8 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
     private var islandView: DynamicIslandOverlayView? = null
     private var islandParams: WindowManager.LayoutParams? = null
     private var islandConfig: IslandConfig = IslandConfig()
+    private var currentIslandWindowMode: DynamicIslandOverlayView.WindowMode =
+        DynamicIslandOverlayView.WindowMode.IDLE_HOLE
 
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         val updatedBezel = BezelPrefs.load(this)
@@ -59,6 +61,7 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
         val updatedIsland = BezelPrefs.loadIsland(this)
         islandConfig = updatedIsland
         islandView?.updateConfig(islandConfig)
+        updateIslandWindowParams(currentIslandWindowMode)
     }
 
     private val systemReceiver = object : BroadcastReceiver() {
@@ -279,32 +282,31 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
         val wm = windowManager ?: return
         if (islandView != null) return
 
-        val view = DynamicIslandOverlayView(this) { winMode ->
+        val view = DynamicIslandOverlayView(
+            context = this,
+            useWindowPositioning = true
+        ) { winMode ->
             updateIslandWindowParams(winMode)
         }.apply {
             updateConfig(islandConfig)
             setPortrait(resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT)
         }
 
-        val density = resources.displayMetrics.density
-        val initialFlags = if (islandConfig.enabled) {
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+        currentIslandWindowMode = if (islandConfig.enabled) {
+            DynamicIslandOverlayView.WindowMode.IDLE_HOLE
         } else {
+            DynamicIslandOverlayView.WindowMode.DISABLED
+        }
+
+        val params = WindowManager.LayoutParams(
+            1,
+            1,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
-        }
-
-        val params = WindowManager.LayoutParams(
-            if (islandConfig.enabled) (56f * density).toInt() else WindowManager.LayoutParams.MATCH_PARENT,
-            if (islandConfig.enabled) ((islandConfig.topMarginDp + 44f) * density).toInt() else 1,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            initialFlags,
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
@@ -315,6 +317,7 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
             wm.addView(view, params)
             islandView = view
             islandParams = params
+            updateIslandWindowParams(currentIslandWindowMode)
         } catch (_: Exception) {
             islandView = null
             islandParams = null
@@ -322,51 +325,71 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
     }
 
     private fun updateIslandWindowParams(winMode: DynamicIslandOverlayView.WindowMode) {
+        currentIslandWindowMode = winMode
         val wm = windowManager ?: return
         val view = islandView ?: return
         val params = islandParams ?: return
         val density = resources.displayMetrics.density
-        val topExtraPx = (islandConfig.topMarginDp * density).toInt()
+        val screenW = resources.displayMetrics.widthPixels
+
+        val xPx = (islandConfig.offsetXDp * density).toInt()
+        val yPx = ((islandConfig.topMarginDp - 2f).coerceAtLeast(0f) * density).toInt()
+
+        val baseFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+            WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
 
         when (winMode) {
             DynamicIslandOverlayView.WindowMode.DISABLED -> {
-                params.width = WindowManager.LayoutParams.MATCH_PARENT
+                params.x = 0
+                params.y = 0
+                params.width = 1
                 params.height = 1
-                params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+                params.flags = baseFlags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            }
+
+            DynamicIslandOverlayView.WindowMode.CLOSING -> {
+                // Immediately pass 100% of touches through while the shrink animation finishes!
+                params.x = xPx
+                params.y = yPx
+                params.flags = baseFlags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
             }
 
             DynamicIslandOverlayView.WindowMode.IDLE_HOLE -> {
-                // Tiny invisible tap zone right over the front camera punch-hole
-                params.width = (56f * density).toInt()
-                params.height = topExtraPx + (44f * density).toInt()
-                params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+                // Tiny invisible tap zone strictly over the front camera punch-hole only
+                params.x = xPx
+                params.y = yPx
+                params.width = (36f * density).toInt()
+                params.height = (32f * density).toInt()
+                params.flags = baseFlags
             }
 
             DynamicIslandOverlayView.WindowMode.COMPACT -> {
-                params.width = (324f * density).toInt()
-                params.height = topExtraPx + (84f * density).toInt()
-                params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+                // Strictly matches the compact pill's own dimensions
+                params.x = xPx
+                params.y = yPx
+                params.width = ((islandConfig.pillWidthDp + 8f) * density).toInt()
+                params.height = ((islandConfig.pillHeightDp + 6f) * density).toInt()
+                params.flags = baseFlags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+            }
+
+            DynamicIslandOverlayView.WindowMode.ALERT -> {
+                val alertW = maxOf(islandConfig.pillWidthDp, 296f) + 8f
+                params.x = xPx
+                params.y = yPx
+                params.width = (alertW * density).toInt()
+                params.height = (68f * density).toInt()
+                params.flags = baseFlags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
             }
 
             DynamicIslandOverlayView.WindowMode.EXPANDED -> {
-                params.width = WindowManager.LayoutParams.MATCH_PARENT
-                params.height = topExtraPx + (186f * density).toInt()
-                params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+                val expW = minOf(screenW - (16f * density).toInt(), (348f * density).toInt())
+                params.x = xPx
+                params.y = yPx
+                params.width = expW
+                params.height = (154f * density).toInt()
+                params.flags = baseFlags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
             }
         }
 

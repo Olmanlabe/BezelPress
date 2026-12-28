@@ -35,13 +35,16 @@ import kotlin.math.sqrt
  */
 class DynamicIslandOverlayView(
     context: Context,
+    private val useWindowPositioning: Boolean = false,
     private val onWindowModeChanged: ((WindowMode) -> Unit)? = null
 ) : View(context) {
 
     enum class WindowMode {
         DISABLED,
+        CLOSING,
         IDLE_HOLE,
         COMPACT,
+        ALERT,
         EXPANDED
     }
 
@@ -190,6 +193,16 @@ class DynamicIslandOverlayView(
         }
     }
 
+    private val finishHideRunnable = Runnable {
+        if (mode == DisplayMode.HIDDEN) {
+            alphaSpring.value = 0f
+            alphaSpring.velocity = 0f
+            val target = if (isPortrait && config.enabled) WindowMode.IDLE_HOLE else WindowMode.DISABLED
+            notifyWindowMode(target)
+            invalidate()
+        }
+    }
+
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             if (lastFrameNanos == 0L) {
@@ -219,7 +232,10 @@ class DynamicIslandOverlayView(
 
             invalidate()
 
-            if (!moving && mode == DisplayMode.HIDDEN && alphaSpring.value <= 0.01f) {
+            if (mode == DisplayMode.HIDDEN && alphaSpring.value <= 0.02f) {
+                removeCallbacks(finishHideRunnable)
+                alphaSpring.value = 0f
+                alphaSpring.velocity = 0f
                 val targetWinMode = if (isPortrait && config.enabled) {
                     WindowMode.IDLE_HOLE
                 } else {
@@ -346,6 +362,7 @@ class DynamicIslandOverlayView(
 
     private fun setMode(newMode: DisplayMode) {
         mode = newMode
+        removeCallbacks(finishHideRunnable)
         val pillW = dpToPx(config.pillWidthDp)
         val pillH = dpToPx(config.pillHeightDp)
 
@@ -356,11 +373,14 @@ class DynamicIslandOverlayView(
                 radiusSpring.target = dpToPx(11f)
                 alphaSpring.target = 0f
                 expandSpring.target = 0f
-                // If already settled/invisible, immediately switch window to tiny IDLE_HOLE or DISABLED
                 if (alphaSpring.value <= 0.02f) {
                     notifyWindowMode(
                         if (isPortrait && config.enabled) WindowMode.IDLE_HOLE else WindowMode.DISABLED
                     )
+                } else {
+                    // Immediately pass 100% of touches through while shrinking smoothly!
+                    notifyWindowMode(WindowMode.CLOSING)
+                    postDelayed(finishHideRunnable, 380L)
                 }
             }
 
@@ -379,7 +399,7 @@ class DynamicIslandOverlayView(
                 radiusSpring.target = dpToPx(32f)
                 alphaSpring.target = 1f
                 expandSpring.target = 0.45f
-                notifyWindowMode(WindowMode.COMPACT)
+                notifyWindowMode(WindowMode.ALERT)
             }
 
             DisplayMode.EXPANDED -> {
@@ -419,6 +439,7 @@ class DynamicIslandOverlayView(
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         removeCallbacks(autoCollapseRunnable)
+        removeCallbacks(finishHideRunnable)
         if (isLoopRunning) {
             Choreographer.getInstance().removeFrameCallback(frameCallback)
             isLoopRunning = false
@@ -426,11 +447,15 @@ class DynamicIslandOverlayView(
     }
 
     private fun updateHoleTapRect() {
-        val cx = width / 2f + dpToPx(config.offsetXDp)
-        val topY = dpToPx(config.topMarginDp)
-        val halfW = dpToPx(24f)
-        val h = dpToPx(36f)
-        holeTapRect.set(cx - halfW, max(0f, topY - dpToPx(4f)), cx + halfW, topY + h)
+        if (useWindowPositioning) {
+            holeTapRect.set(0f, 0f, width.toFloat(), height.toFloat())
+        } else {
+            val cx = width / 2f + dpToPx(config.offsetXDp)
+            val topY = dpToPx(config.topMarginDp)
+            val halfW = dpToPx(22f)
+            val h = dpToPx(34f)
+            holeTapRect.set(cx - halfW, max(0f, topY - dpToPx(4f)), cx + halfW, topY + h)
+        }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -649,8 +674,12 @@ class DynamicIslandOverlayView(
         val alpha = alphaSpring.value.coerceIn(0f, 1f)
         if (alpha <= 0.01f) return
 
-        val centerX = width / 2f + dpToPx(config.offsetXDp) + swipeOffsetSpring.value
-        val topY = dpToPx(config.topMarginDp)
+        val centerX = if (useWindowPositioning) {
+            width / 2f + swipeOffsetSpring.value
+        } else {
+            width / 2f + dpToPx(config.offsetXDp) + swipeOffsetSpring.value
+        }
+        val topY = if (useWindowPositioning) dpToPx(2f) else dpToPx(config.topMarginDp)
         val scale = pressScaleSpring.value.coerceIn(0.88f, 1.06f)
 
         val w = max(dpToPx(22f), widthSpring.value) * scale
