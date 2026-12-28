@@ -8,6 +8,22 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 
+enum class OngoingKind {
+    CLOCK,
+    MAPS,
+    RECORDER,
+    HEALTH,
+    SPORTS,
+    FINANCE,
+    NOTES,
+    INTERPRETER,
+    BIXBY,
+    EMERGENCY,
+    BROADCAST,
+    MODE,
+    GENERIC
+}
+
 sealed class IslandActivity(
     open val id: String,
     open val accentColor: Int
@@ -18,19 +34,52 @@ sealed class IslandActivity(
         val artist: String,
         val art: Bitmap?,
         val isPlaying: Boolean,
+        val durationMs: Long = 0L,
+        val positionMs: Long = 0L,
+        val positionUpdatedAtMs: Long = SystemClock.uptimeMillis(),
+        val playbackSpeed: Float = 1f,
+        val glowPrimaryColor: Int = Color.parseColor("#3B82F6"),
+        val glowSecondaryColor: Int = Color.parseColor("#8B5CF6"),
+        val shuffleEnabled: Boolean = false,
+        val repeatMode: Int = 0, // 0 = Off, 1 = All, 2 = One
+        val lyrics: List<LyricLine> = emptyList(),
         override val accentColor: Int = Color.parseColor("#3B82F6"),
         val controller: MediaController? = null,
         val contentIntent: PendingIntent? = null
-    ) : IslandActivity(id, accentColor)
+    ) : IslandActivity(id, accentColor) {
+        fun estimatedPositionMs(): Long {
+            val raw = if (isPlaying) {
+                val delta = ((SystemClock.uptimeMillis() - positionUpdatedAtMs) * playbackSpeed).toLong()
+                positionMs + delta.coerceAtLeast(0L)
+            } else {
+                positionMs
+            }
+            return if (durationMs > 0L) raw.coerceIn(0L, durationMs) else raw.coerceAtLeast(0L)
+        }
+    }
 
     data class Ongoing(
         override val id: String,
+        val kind: OngoingKind = OngoingKind.GENERIC,
         val appName: String,
         val title: String,
         val subtitle: String,
+        val compactBadge: String = "",
         val icon: Bitmap?,
         override val accentColor: Int = Color.parseColor("#3B82F6"),
         val contentIntent: PendingIntent? = null
+    ) : IslandActivity(id, accentColor)
+
+    data class Flashlight(
+        override val id: String = "system_flashlight",
+        val cameraId: String,
+        override val accentColor: Int = Color.parseColor("#F59E0B")
+    ) : IslandActivity(id, accentColor)
+
+    data class Dnd(
+        override val id: String = "system_dnd",
+        val label: String = "Rahatsız Etme",
+        override val accentColor: Int = Color.parseColor("#8B5CF6")
     ) : IslandActivity(id, accentColor)
 
     data class Alert(
@@ -88,18 +137,32 @@ object IslandEventBus {
         }
     }
 
-    fun removePersistent(id: String) {
+    fun updateMediaLyrics(id: String, lyrics: List<LyricLine>) {
         mainHandler.post {
-            if (persistentMap.remove(id) != null) {
+            val cur = persistentMap[id] as? IslandActivity.Media ?: return@post
+            persistentMap[id] = cur.copy(lyrics = lyrics)
+            notifyListeners()
+        }
+    }
+
+    fun updateMediaState(id: String, transform: (IslandActivity.Media) -> IslandActivity.Media) {
+        mainHandler.post {
+            val cur = persistentMap[id] as? IslandActivity.Media
+            if (cur != null) {
+                persistentMap[id] = transform(cur)
+                notifyListeners()
+            } else if (transientItem is IslandActivity.Media && transientItem?.id == id) {
+                transientItem = transform(transientItem as IslandActivity.Media)
                 notifyListeners()
             }
         }
     }
 
-    fun clearAllPersistent() {
+    fun removePersistent(id: String) {
         mainHandler.post {
-            persistentMap.clear()
-            notifyListeners()
+            if (persistentMap.remove(id) != null) {
+                notifyListeners()
+            }
         }
     }
 

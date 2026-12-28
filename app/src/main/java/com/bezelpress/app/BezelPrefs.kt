@@ -19,18 +19,36 @@ data class IslandConfig(
     val enabled: Boolean = true,
     val topMarginDp: Float = 8f,
     val offsetXDp: Float = 0f,
-    val pillWidthDp: Float = 168f,
+    val pillWidthDp: Float = 176f,
     val pillHeightDp: Float = 34f,
     val motionFeel: Int = 1, // 0 = Silky, 1 = Balanced, 2 = Snappy
+    // Media extras
     val showMedia: Boolean = true,
+    val showLyrics: Boolean = true,
+    val albumGlow: Boolean = true,
+    // Alerts & System
     val showNotifications: Boolean = true,
-    val showCharging: Boolean = true
+    val showCharging: Boolean = true,
+    // One UI 9.5 Live Notification Modules
+    val showClock: Boolean = true,
+    val showMaps: Boolean = true,
+    val showVoiceRecorder: Boolean = true,
+    val showFlashlight: Boolean = true,
+    val showDnd: Boolean = true,
+    val showCurrentMode: Boolean = true,
+    val showHealth: Boolean = true,
+    val showSports: Boolean = true,
+    val showFinance: Boolean = true,
+    val showNotes: Boolean = true,
+    val showInterpreter: Boolean = true,
+    val showBixby: Boolean = true,
+    val showEmergency: Boolean = true,
+    val showAudioBroadcast: Boolean = true
 )
 
 object BezelPrefs {
     private const val PREFS_NAME = "bezel_press_prefs"
 
-    // App Theme: 0 = AMOLED Dark, 1 = Light White+Blue, 2 = Follow System
     const val THEME_AMOLED = 0
     const val THEME_LIGHT = 1
     const val THEME_SYSTEM = 2
@@ -56,8 +74,26 @@ object BezelPrefs {
     private const val KEY_ISLAND_HEIGHT = "island_pill_height_dp"
     private const val KEY_ISLAND_MOTION = "island_motion_feel"
     private const val KEY_ISLAND_MEDIA = "island_show_media"
+    private const val KEY_ISLAND_LYRICS = "island_show_lyrics"
+    private const val KEY_ISLAND_GLOW = "island_album_glow"
     private const val KEY_ISLAND_NOTIF = "island_show_notif"
     private const val KEY_ISLAND_CHARGE = "island_show_charge"
+
+    // One UI 9.5 Live modules
+    private const val KEY_MOD_CLOCK = "island_mod_clock"
+    private const val KEY_MOD_MAPS = "island_mod_maps"
+    private const val KEY_MOD_RECORDER = "island_mod_recorder"
+    private const val KEY_MOD_FLASHLIGHT = "island_mod_flashlight"
+    private const val KEY_MOD_DND = "island_mod_dnd"
+    private const val KEY_MOD_MODE = "island_mod_current_mode"
+    private const val KEY_MOD_HEALTH = "island_mod_health"
+    private const val KEY_MOD_SPORTS = "island_mod_sports"
+    private const val KEY_MOD_FINANCE = "island_mod_finance"
+    private const val KEY_MOD_NOTES = "island_mod_notes"
+    private const val KEY_MOD_INTERPRETER = "island_mod_interpreter"
+    private const val KEY_MOD_BIXBY = "island_mod_bixby"
+    private const val KEY_MOD_EMERGENCY = "island_mod_emergency"
+    private const val KEY_MOD_BROADCAST = "island_mod_broadcast"
 
     fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -117,12 +153,28 @@ object BezelPrefs {
             enabled = p.getBoolean(KEY_ISLAND_ENABLED, true),
             topMarginDp = p.getFloat(KEY_ISLAND_TOP_Y, 8f).coerceIn(0f, 36f),
             offsetXDp = p.getFloat(KEY_ISLAND_OFFSET_X, 0f).coerceIn(-24f, 24f),
-            pillWidthDp = p.getFloat(KEY_ISLAND_WIDTH, 168f).coerceIn(120f, 240f),
+            pillWidthDp = p.getFloat(KEY_ISLAND_WIDTH, 176f).coerceIn(120f, 240f),
             pillHeightDp = p.getFloat(KEY_ISLAND_HEIGHT, 34f).coerceIn(26f, 44f),
             motionFeel = p.getInt(KEY_ISLAND_MOTION, 1).coerceIn(0, 2),
             showMedia = p.getBoolean(KEY_ISLAND_MEDIA, true),
+            showLyrics = p.getBoolean(KEY_ISLAND_LYRICS, true),
+            albumGlow = p.getBoolean(KEY_ISLAND_GLOW, true),
             showNotifications = p.getBoolean(KEY_ISLAND_NOTIF, true),
-            showCharging = p.getBoolean(KEY_ISLAND_CHARGE, true)
+            showCharging = p.getBoolean(KEY_ISLAND_CHARGE, true),
+            showClock = p.getBoolean(KEY_MOD_CLOCK, true),
+            showMaps = p.getBoolean(KEY_MOD_MAPS, true),
+            showVoiceRecorder = p.getBoolean(KEY_MOD_RECORDER, true),
+            showFlashlight = p.getBoolean(KEY_MOD_FLASHLIGHT, true),
+            showDnd = p.getBoolean(KEY_MOD_DND, true),
+            showCurrentMode = p.getBoolean(KEY_MOD_MODE, true),
+            showHealth = p.getBoolean(KEY_MOD_HEALTH, true),
+            showSports = p.getBoolean(KEY_MOD_SPORTS, true),
+            showFinance = p.getBoolean(KEY_MOD_FINANCE, true),
+            showNotes = p.getBoolean(KEY_MOD_NOTES, true),
+            showInterpreter = p.getBoolean(KEY_MOD_INTERPRETER, true),
+            showBixby = p.getBoolean(KEY_MOD_BIXBY, true),
+            showEmergency = p.getBoolean(KEY_MOD_EMERGENCY, true),
+            showAudioBroadcast = p.getBoolean(KEY_MOD_BROADCAST, true)
         )
     }
 
@@ -135,8 +187,24 @@ object BezelPrefs {
             .putFloat(KEY_ISLAND_HEIGHT, config.pillHeightDp.coerceIn(26f, 44f))
             .putInt(KEY_ISLAND_MOTION, config.motionFeel.coerceIn(0, 2))
             .putBoolean(KEY_ISLAND_MEDIA, config.showMedia)
+            .putBoolean(KEY_ISLAND_LYRICS, config.showLyrics)
+            .putBoolean(KEY_ISLAND_GLOW, config.albumGlow)
             .putBoolean(KEY_ISLAND_NOTIF, config.showNotifications)
             .putBoolean(KEY_ISLAND_CHARGE, config.showCharging)
+            .putBoolean(KEY_MOD_CLOCK, config.showClock)
+            .putBoolean(KEY_MOD_MAPS, config.showMaps)
+            .putBoolean(KEY_MOD_RECORDER, config.showVoiceRecorder)
+            .putBoolean(KEY_MOD_FLASHLIGHT, config.showFlashlight)
+            .putBoolean(KEY_MOD_DND, config.showDnd)
+            .putBoolean(KEY_MOD_MODE, config.showCurrentMode)
+            .putBoolean(KEY_MOD_HEALTH, config.showHealth)
+            .putBoolean(KEY_MOD_SPORTS, config.showSports)
+            .putBoolean(KEY_MOD_FINANCE, config.showFinance)
+            .putBoolean(KEY_MOD_NOTES, config.showNotes)
+            .putBoolean(KEY_MOD_INTERPRETER, config.showInterpreter)
+            .putBoolean(KEY_MOD_BIXBY, config.showBixby)
+            .putBoolean(KEY_MOD_EMERGENCY, config.showEmergency)
+            .putBoolean(KEY_MOD_BROADCAST, config.showAudioBroadcast)
             .apply()
     }
 

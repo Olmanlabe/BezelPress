@@ -107,7 +107,7 @@ class MainActivity : AppCompatActivity(), IslandEventBus.Listener {
         }
         val islandParams = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
-            (200f * density).toInt(),
+            (236f * density).toInt(),
             Gravity.TOP or Gravity.CENTER_HORIZONTAL
         )
         rootContainer.addView(localIslandOverlay, islandParams)
@@ -178,12 +178,17 @@ class MainActivity : AppCompatActivity(), IslandEventBus.Listener {
                 IslandActivity.Media(
                     id = "demo_music",
                     title = "Midnight City",
-                    artist = "M83 • Nuvra Önizleme",
+                    artist = "M83 • Hurry Up, We're Dreaming",
                     art = null,
                     isPlaying = true,
-                    accentColor = Color.parseColor("#3B82F6")
+                    durationMs = 243_000L,
+                    positionMs = 42_000L,
+                    glowPrimaryColor = Color.parseColor("#EC4899"),
+                    glowSecondaryColor = Color.parseColor("#3B82F6"),
+                    lyrics = listOf(LyricLine(0L, "Waiting in a car, waiting for a ride in the dark")),
+                    accentColor = Color.parseColor("#EC4899")
                 ),
-                durationMs = 5500L
+                durationMs = 6500L
             )
         }
     }

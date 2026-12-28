@@ -8,9 +8,13 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RadialGradient
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.os.BatteryManager
+import android.os.SystemClock
+import android.provider.Settings
 import android.text.TextPaint
 import android.text.TextUtils
 import android.view.Choreographer
@@ -21,6 +25,7 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
@@ -28,10 +33,14 @@ import kotlin.math.sqrt
 
 /**
  * Samsung One UI 9.5-inspired Dynamic Island centered around the front camera punch-hole,
- * powered by coupled damped spring physics (60/90/120Hz) for ultra-fluid elastic morphing.
+ * powered by coupled damped spring physics (60/90/120Hz).
  *
- * When idle, visually collapses completely inside the camera punch-hole (invisible),
- * while keeping a tiny tap target on the camera hole so tapping it smoothly expands a quick-peek card.
+ * Features:
+ * - Curved side stack peek arcs "(" and ")" in compact pill mode when multiple live panels exist
+ * - Silky horizontal swipe carousel in BOTH compact pill and expanded card modes
+ * - Album art animated dual-tone aurora glow, interactive seekbar, shuffle/repeat, and 1-line synced lyrics
+ * - Real hardware Flashlight off control, DND, Clock, Maps, Voice Recorder & all One UI 9.5 live modules
+ * - Invisible punch-hole tap-to-expand when idle (zero dead touch area anywhere on screen)
  */
 class DynamicIslandOverlayView(
     context: Context,
@@ -104,7 +113,7 @@ class DynamicIslandOverlayView(
     private var currentIndex: Int = 0
     private var mode: DisplayMode = DisplayMode.HIDDEN
 
-    // Coupled spring channels (originating from punch-hole size)
+    // Coupled spring channels
     private val widthSpring = Spring(dpToPx(22f))
     private val heightSpring = Spring(dpToPx(22f))
     private val radiusSpring = Spring(dpToPx(11f))
@@ -112,27 +121,42 @@ class DynamicIslandOverlayView(
     private val expandSpring = UnitSpring(0f)
     private val pressScaleSpring = UnitSpring(1f)
     private val swipeOffsetSpring = Spring(0f)
+    private val contentSlideSpring = Spring(0f)
+    private val contentFadeSpring = UnitSpring(1f)
+    private val leftArcSpring = UnitSpring(0f)
+    private val rightArcSpring = UnitSpring(0f)
+    private val lyricSlideSpring = Spring(0f)
+    private val lyricAlphaSpring = UnitSpring(1f)
 
     private var wavePhase = 0f
+    private var glowPhase = 0f
+    private var lastDisplayedLyric: String? = null
     private var isLoopRunning = false
     private var lastFrameNanos = 0L
     private var lastReportedWindowMode: WindowMode? = null
 
-    // Touch tracking
+    // Touch & Seekbar scrubbing state
     private var downX = 0f
     private var downY = 0f
     private var downInTarget = false
+    private var isScrubbingSeekbar = false
+    private var scrubFraction = 0f
 
     // Hit-test rectangles
     private val pillRect = RectF()
     private val holeTapRect = RectF()
+    private val seekBarTouchRect = RectF()
+    private val seekBarDrawRect = RectF()
+    private val shuffleBtnRect = RectF()
     private val prevBtnRect = RectF()
     private val playBtnRect = RectF()
     private val nextBtnRect = RectF()
+    private val repeatBtnRect = RectF()
     private val openBtnRect = RectF()
     private val closeBtnRect = RectF()
     private val clipPath = Path()
     private val artRect = RectF()
+    private val arcRect = RectF()
 
     private val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
 
@@ -142,8 +166,12 @@ class DynamicIslandOverlayView(
         style = Paint.Style.FILL
     }
 
+    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(46, 255, 255, 255)
+        color = Color.argb(52, 255, 255, 255)
         style = Paint.Style.STROKE
         strokeWidth = dpToPx(1f)
     }
@@ -154,13 +182,27 @@ class DynamicIslandOverlayView(
         strokeWidth = dpToPx(1.6f)
     }
 
+    private val sideArcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.BLACK
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeWidth = dpToPx(3.6f)
+    }
+
+    private val sideArcRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(90, 255, 255, 255)
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeWidth = dpToPx(4.8f)
+    }
+
     private val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#3B82F6")
         style = Paint.Style.FILL
     }
 
     private val subtleButtonPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(32, 255, 255, 255)
+        color = Color.argb(34, 255, 255, 255)
         style = Paint.Style.FILL
     }
 
@@ -169,26 +211,46 @@ class DynamicIslandOverlayView(
         style = Paint.Style.FILL
     }
 
+    private val iconStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        strokeWidth = dpToPx(1.8f)
+    }
+
     private val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
-        textSize = dpToPx(15f)
+        textSize = dpToPx(15.5f)
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
 
     private val subtitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(175, 226, 232, 240)
+        color = Color.argb(185, 226, 232, 240)
         textSize = dpToPx(12.5f)
         typeface = Typeface.create("sans-serif", Typeface.NORMAL)
     }
 
+    private val lyricPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(235, 241, 245, 249)
+        textSize = dpToPx(12.5f)
+        typeface = Typeface.create("sans-serif-medium", Typeface.ITALIC)
+    }
+
+    private val timeStampPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(160, 226, 232, 240)
+        textSize = dpToPx(10.5f)
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    }
+
     private val compactTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
-        textSize = dpToPx(11.5f)
+        textSize = dpToPx(12f)
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
 
     private val autoCollapseRunnable = Runnable {
-        if (mode == DisplayMode.EXPANDED) {
+        if (mode == DisplayMode.EXPANDED && !isScrubbingSeekbar) {
             collapse()
         }
     }
@@ -221,12 +283,25 @@ class DynamicIslandOverlayView(
             moving = expandSpring.step(dt, stiffness * 0.95f, 0.85f) or moving
             moving = pressScaleSpring.step(dt, 620f, 0.72f) or moving
             moving = swipeOffsetSpring.step(dt, 460f, 0.76f) or moving
+            moving = contentSlideSpring.step(dt, 400f, 0.78f) or moving
+            moving = contentFadeSpring.step(dt, 360f, 0.9f) or moving
+            moving = leftArcSpring.step(dt, 420f, 0.78f) or moving
+            moving = rightArcSpring.step(dt, 420f, 0.78f) or moving
+            moving = lyricSlideSpring.step(dt, 360f, 0.82f) or moving
+            moving = lyricAlphaSpring.step(dt, 340f, 0.9f) or moving
 
             val active = activeActivity()
-            val needsWave = (active is IslandActivity.Media && active.isPlaying) ||
-                (previewMode && mode == DisplayMode.COMPACT)
-            if (needsWave && alphaSpring.value > 0.05f && isPortrait && config.enabled) {
+            val isLiveMedia = active is IslandActivity.Media && active.isPlaying
+            val isLiveRecorder = active is IslandActivity.Ongoing && active.kind == OngoingKind.RECORDER
+            val needsContinuous = (isLiveMedia || isLiveRecorder || (previewMode && mode == DisplayMode.COMPACT)) &&
+                alphaSpring.value > 0.05f && isPortrait && config.enabled
+
+            if (needsContinuous) {
                 wavePhase = (wavePhase + dt * 6.5f) % (2f * PI.toFloat())
+                glowPhase = (glowPhase + dt * 1.15f) % (2f * PI.toFloat())
+                moving = true
+            } else if (mode == DisplayMode.EXPANDED && config.albumGlow && active is IslandActivity.Media) {
+                glowPhase = (glowPhase + dt * 0.85f) % (2f * PI.toFloat())
                 moving = true
             }
 
@@ -299,6 +374,7 @@ class DynamicIslandOverlayView(
         } else {
             currentIndex = 0
         }
+        updateArcTargets()
         refreshTargetMode()
     }
 
@@ -310,6 +386,7 @@ class DynamicIslandOverlayView(
 
     fun collapse() {
         removeCallbacks(autoCollapseRunnable)
+        isScrubbingSeekbar = false
         if (previewMode) {
             setMode(DisplayMode.COMPACT)
         } else {
@@ -326,6 +403,21 @@ class DynamicIslandOverlayView(
         return null
     }
 
+    private fun updateArcTargets() {
+        val showStackArcs = mode == DisplayMode.COMPACT && transientActivity == null &&
+            (persistentActivities.size > 1 || previewMode)
+        if (!showStackArcs) {
+            leftArcSpring.target = 0f
+            rightArcSpring.target = 0f
+        } else if (previewMode && persistentActivities.size <= 1) {
+            leftArcSpring.target = 0f
+            rightArcSpring.target = 1f
+        } else {
+            leftArcSpring.target = if (currentIndex > 0) 1f else 0f
+            rightArcSpring.target = if (currentIndex < persistentActivities.lastIndex) 1f else 0f
+        }
+    }
+
     private fun refreshTargetMode(forceCollapse: Boolean = false) {
         if (!isPortrait || (!config.enabled && !previewMode)) {
             setMode(DisplayMode.HIDDEN)
@@ -340,7 +432,6 @@ class DynamicIslandOverlayView(
             if (previewMode) {
                 setMode(DisplayMode.COMPACT)
             } else if (mode == DisplayMode.EXPANDED && !forceCollapse) {
-                // Keep idle quick-peek card open until user dismisses or auto-collapse fires
                 setMode(DisplayMode.EXPANDED)
             } else {
                 setMode(DisplayMode.HIDDEN)
@@ -356,7 +447,10 @@ class DynamicIslandOverlayView(
         when (active) {
             is IslandActivity.Alert -> setMode(DisplayMode.ALERT)
             is IslandActivity.Charging -> setMode(DisplayMode.COMPACT)
-            is IslandActivity.Media, is IslandActivity.Ongoing -> setMode(DisplayMode.COMPACT)
+            is IslandActivity.Media,
+            is IslandActivity.Ongoing,
+            is IslandActivity.Flashlight,
+            is IslandActivity.Dnd -> setMode(DisplayMode.COMPACT)
         }
     }
 
@@ -378,7 +472,6 @@ class DynamicIslandOverlayView(
                         if (isPortrait && config.enabled) WindowMode.IDLE_HOLE else WindowMode.DISABLED
                     )
                 } else {
-                    // Immediately pass 100% of touches through while shrinking smoothly!
                     notifyWindowMode(WindowMode.CLOSING)
                     postDelayed(finishHideRunnable, 380L)
                 }
@@ -404,21 +497,24 @@ class DynamicIslandOverlayView(
 
             DisplayMode.EXPANDED -> {
                 val screenW = resources.displayMetrics.widthPixels.toFloat()
-                val maxW = min(screenW - dpToPx(24f), dpToPx(340f))
-                widthSpring.target = max(dpToPx(280f), maxW)
-                heightSpring.target = dpToPx(146f)
+                val maxW = min(screenW - dpToPx(20f), dpToPx(344f))
+                val active = activeActivity()
+                val expandedH = if (active is IslandActivity.Media) dpToPx(212f) else dpToPx(148f)
+                widthSpring.target = max(dpToPx(284f), maxW)
+                heightSpring.target = expandedH
                 radiusSpring.target = dpToPx(34f)
                 alphaSpring.target = 1f
                 expandSpring.target = 1f
                 notifyWindowMode(WindowMode.EXPANDED)
             }
         }
+        updateArcTargets()
         startLoopIfNeeded()
     }
 
     private fun scheduleAutoCollapse() {
         removeCallbacks(autoCollapseRunnable)
-        postDelayed(autoCollapseRunnable, 5500L)
+        postDelayed(autoCollapseRunnable, 7000L)
     }
 
     private fun notifyWindowMode(newWindowMode: WindowMode) {
@@ -468,7 +564,7 @@ class DynamicIslandOverlayView(
             return false
         }
 
-        // Handle invisible punch-hole tap when idle!
+        // Invisible punch-hole tap when idle
         if (mode == DisplayMode.HIDDEN) {
             updateHoleTapRect()
             when (event.actionMasked) {
@@ -483,7 +579,6 @@ class DynamicIslandOverlayView(
                         val dx = abs(event.x - downX)
                         val dy = abs(event.y - downY)
                         if (dx < dpToPx(18f) && dy < dpToPx(18f)) {
-                            // Spring straight out of the camera punch-hole!
                             expandNow()
                             return true
                         }
@@ -499,49 +594,83 @@ class DynamicIslandOverlayView(
             return false
         }
 
+        val active = activeActivity()
+
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downX = event.x
                 downY = event.y
                 downInTarget = pillRect.contains(downX, downY)
-                if (downInTarget) {
-                    pressScaleSpring.target = 0.95f
-                    startLoopIfNeeded()
-                    return true
-                } else if (mode == DisplayMode.EXPANDED) {
-                    collapse()
+                if (!downInTarget) {
+                    if (mode == DisplayMode.EXPANDED) collapse()
                     return false
                 }
-                return false
+
+                // Check if user grabbed the interactive seekbar in expanded media mode
+                if (mode == DisplayMode.EXPANDED && active is IslandActivity.Media &&
+                    active.durationMs > 0L && seekBarTouchRect.contains(downX, downY)
+                ) {
+                    isScrubbingSeekbar = true
+                    removeCallbacks(autoCollapseRunnable)
+                    updateScrubFraction(downX)
+                    invalidate()
+                    return true
+                }
+
+                pressScaleSpring.target = 0.96f
+                startLoopIfNeeded()
+                return true
             }
 
             MotionEvent.ACTION_MOVE -> {
-                if (downInTarget && persistentActivities.size > 1 && mode == DisplayMode.COMPACT) {
-                    val dx = (event.x - downX).coerceIn(-dpToPx(26f), dpToPx(26f))
-                    swipeOffsetSpring.target = dx
+                if (isScrubbingSeekbar) {
+                    updateScrubFraction(event.x)
+                    invalidate()
+                    return true
+                }
+                if (downInTarget && persistentActivities.size > 1 &&
+                    (mode == DisplayMode.COMPACT || mode == DisplayMode.EXPANDED)
+                ) {
+                    val dx = (event.x - downX).coerceIn(-dpToPx(42f), dpToPx(42f))
+                    if (mode == DisplayMode.COMPACT) {
+                        swipeOffsetSpring.target = dx * 0.55f
+                    } else {
+                        contentSlideSpring.target = dx * 0.85f
+                    }
                     startLoopIfNeeded()
                 }
                 return downInTarget
             }
 
             MotionEvent.ACTION_UP -> {
+                if (isScrubbingSeekbar) {
+                    isScrubbingSeekbar = false
+                    if (active is IslandActivity.Media && active.durationMs > 0L) {
+                        val newPos = (scrubFraction * active.durationMs).toLong().coerceIn(0L, active.durationMs)
+                        active.controller?.transportControls?.seekTo(newPos)
+                        IslandEventBus.updateMediaState(active.id) {
+                            it.copy(positionMs = newPos, positionUpdatedAtMs = SystemClock.uptimeMillis())
+                        }
+                    }
+                    scheduleAutoCollapse()
+                    invalidate()
+                    return true
+                }
+
                 pressScaleSpring.target = 1f
                 swipeOffsetSpring.target = 0f
+                contentSlideSpring.target = 0f
                 startLoopIfNeeded()
 
                 if (!downInTarget) return false
                 val dx = event.x - downX
                 val dy = event.y - downY
 
-                // Horizontal swipe to cycle between multiple live activities
-                if (abs(dx) > dpToPx(28f) && abs(dx) > abs(dy) && persistentActivities.size > 1) {
-                    currentIndex = if (dx < 0) {
-                        (currentIndex + 1) % persistentActivities.size
-                    } else {
-                        (currentIndex - 1 + persistentActivities.size) % persistentActivities.size
-                    }
-                    widthSpring.velocity += dpToPx(220f)
-                    startLoopIfNeeded()
+                // Horizontal swipe carousel in BOTH compact AND expanded modes!
+                if (abs(dx) > dpToPx(26f) && abs(dx) > abs(dy) && persistentActivities.size > 1) {
+                    val dir = if (dx < 0) 1 else -1
+                    val nextIdx = (currentIndex + dir + persistentActivities.size) % persistentActivities.size
+                    switchPanelAnimated(nextIdx, dir)
                     return true
                 }
 
@@ -555,7 +684,7 @@ class DynamicIslandOverlayView(
                     return true
                 }
 
-                // Single tap handling
+                // Single tap
                 if (abs(dx) < dpToPx(16f) && abs(dy) < dpToPx(16f)) {
                     handleTap(event.x, event.y)
                 }
@@ -563,14 +692,41 @@ class DynamicIslandOverlayView(
             }
 
             MotionEvent.ACTION_CANCEL -> {
+                isScrubbingSeekbar = false
                 pressScaleSpring.target = 1f
                 swipeOffsetSpring.target = 0f
+                contentSlideSpring.target = 0f
                 startLoopIfNeeded()
                 downInTarget = false
                 return false
             }
         }
         return false
+    }
+
+    private fun switchPanelAnimated(newIndex: Int, direction: Int) {
+        currentIndex = newIndex
+        // Smooth horizontal slide + crossfade carousel animation
+        contentSlideSpring.value = direction * dpToPx(58f)
+        contentSlideSpring.target = 0f
+        contentFadeSpring.value = 0.15f
+        contentFadeSpring.target = 1f
+        // Subtle elastic pill bounce
+        widthSpring.velocity += dpToPx(210f)
+        if (mode == DisplayMode.EXPANDED) {
+            val active = activeActivity()
+            heightSpring.target = if (active is IslandActivity.Media) dpToPx(212f) else dpToPx(148f)
+            scheduleAutoCollapse()
+        }
+        updateArcTargets()
+        startLoopIfNeeded()
+    }
+
+    private fun updateScrubFraction(touchX: Float) {
+        val trackW = seekBarDrawRect.width()
+        if (trackW > 1f) {
+            scrubFraction = ((touchX - seekBarDrawRect.left) / trackW).coerceIn(0f, 1f)
+        }
     }
 
     private fun handleTap(x: Float, y: Float) {
@@ -584,42 +740,96 @@ class DynamicIslandOverlayView(
 
         if (mode == DisplayMode.EXPANDED) {
             scheduleAutoCollapse()
-            if (active is IslandActivity.Media) {
-                when {
-                    prevBtnRect.contains(x, y) -> {
-                        active.controller?.transportControls?.skipToPrevious()
-                        pressScaleSpring.velocity -= 1.2f
-                        startLoopIfNeeded()
+            when (active) {
+                is IslandActivity.Media -> {
+                    when {
+                        shuffleBtnRect.contains(x, y) -> {
+                            toggleMediaShuffle(active)
+                            pressScaleSpring.velocity -= 1.0f
+                            startLoopIfNeeded()
+                            return
+                        }
+                        prevBtnRect.contains(x, y) -> {
+                            active.controller?.transportControls?.skipToPrevious()
+                            pressScaleSpring.velocity -= 1.2f
+                            startLoopIfNeeded()
+                            return
+                        }
+                        playBtnRect.contains(x, y) -> {
+                            val tc = active.controller?.transportControls
+                            if (active.isPlaying) tc?.pause() else tc?.play()
+                            IslandEventBus.updateMediaState(active.id) {
+                                it.copy(
+                                    isPlaying = !it.isPlaying,
+                                    positionMs = it.estimatedPositionMs(),
+                                    positionUpdatedAtMs = SystemClock.uptimeMillis()
+                                )
+                            }
+                            pressScaleSpring.velocity -= 1.5f
+                            startLoopIfNeeded()
+                            return
+                        }
+                        nextBtnRect.contains(x, y) -> {
+                            active.controller?.transportControls?.skipToNext()
+                            pressScaleSpring.velocity -= 1.2f
+                            startLoopIfNeeded()
+                            return
+                        }
+                        repeatBtnRect.contains(x, y) -> {
+                            toggleMediaRepeat(active)
+                            pressScaleSpring.velocity -= 1.0f
+                            startLoopIfNeeded()
+                            return
+                        }
+                    }
+                    if (y < pillRect.top + dpToPx(84f)) {
+                        launchIntent(active)
+                        collapse()
+                    }
+                    return
+                }
+
+                is IslandActivity.Flashlight -> {
+                    if (openBtnRect.contains(x, y)) {
+                        BezelAccessibilityService.instance?.turnOffFlashlight(active.cameraId)
+                        collapse()
                         return
                     }
-                    playBtnRect.contains(x, y) -> {
-                        val tc = active.controller?.transportControls
-                        if (active.isPlaying) tc?.pause() else tc?.play()
-                        pressScaleSpring.velocity -= 1.4f
-                        startLoopIfNeeded()
-                        return
-                    }
-                    nextBtnRect.contains(x, y) -> {
-                        active.controller?.transportControls?.skipToNext()
-                        pressScaleSpring.velocity -= 1.2f
-                        startLoopIfNeeded()
+                    if (closeBtnRect.contains(x, y)) {
+                        collapse()
                         return
                     }
                 }
-            } else {
-                if (closeBtnRect.contains(x, y)) {
-                    if (transientActivity != null) {
-                        IslandEventBus.dismissTransient()
+
+                is IslandActivity.Dnd -> {
+                    if (openBtnRect.contains(x, y)) {
+                        try {
+                            val i = Intent(Settings.ACTION_ZEN_MODE_PRIORITY_SETTINGS).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            context.startActivity(i)
+                        } catch (_: Exception) {
+                        }
+                        collapse()
+                        return
                     }
-                    collapse()
-                    return
+                    if (closeBtnRect.contains(x, y)) {
+                        collapse()
+                        return
+                    }
                 }
-                if (openBtnRect.contains(x, y)) {
-                    if (!launchIntent(active)) {
-                        openNuvraApp()
+
+                else -> {
+                    if (closeBtnRect.contains(x, y)) {
+                        if (transientActivity != null) IslandEventBus.dismissTransient()
+                        collapse()
+                        return
                     }
-                    collapse()
-                    return
+                    if (openBtnRect.contains(x, y)) {
+                        if (!launchIntent(active)) openNuvraApp()
+                        collapse()
+                        return
+                    }
                 }
             }
 
@@ -630,6 +840,41 @@ class DynamicIslandOverlayView(
                 collapse()
             }
         }
+    }
+
+    private fun toggleMediaShuffle(media: IslandActivity.Media) {
+        val next = !media.shuffleEnabled
+        // Try player's real custom shuffle action if exposed (Spotify, YT Music, Samsung Music, etc.)
+        try {
+            val actions = media.controller?.playbackState?.customActions.orEmpty()
+            val match = actions.firstOrNull {
+                it.action.contains("shuffle", ignoreCase = true) ||
+                    it.name.toString().contains("shuffle", ignoreCase = true) ||
+                    it.name.toString().contains("karıştır", ignoreCase = true)
+            }
+            if (match != null) {
+                media.controller?.transportControls?.sendCustomAction(match, match.extras)
+            }
+        } catch (_: Exception) {
+        }
+        IslandEventBus.updateMediaState(media.id) { it.copy(shuffleEnabled = next) }
+    }
+
+    private fun toggleMediaRepeat(media: IslandActivity.Media) {
+        val next = (media.repeatMode + 1) % 3
+        try {
+            val actions = media.controller?.playbackState?.customActions.orEmpty()
+            val match = actions.firstOrNull {
+                it.action.contains("repeat", ignoreCase = true) ||
+                    it.name.toString().contains("repeat", ignoreCase = true) ||
+                    it.name.toString().contains("tekrar", ignoreCase = true)
+            }
+            if (match != null) {
+                media.controller?.transportControls?.sendCustomAction(match, match.extras)
+            }
+        } catch (_: Exception) {
+        }
+        IslandEventBus.updateMediaState(media.id) { it.copy(repeatMode = next) }
     }
 
     private fun launchIntent(activity: IslandActivity?): Boolean {
@@ -686,22 +931,20 @@ class DynamicIslandOverlayView(
         val h = max(dpToPx(22f), heightSpring.value) * scale
         val r = min(radiusSpring.value * scale, min(w, h) / 2f)
 
-        pillRect.set(
-            centerX - w / 2f,
-            topY,
-            centerX + w / 2f,
-            topY + h
-        )
+        pillRect.set(centerX - w / 2f, topY, centerX + w / 2f, topY + h)
+
+        // Draw One UI 9.5 curved side stack peek arcs "(" and ")" outside the compact pill
+        val exp = expandSpring.value.coerceIn(0f, 1f)
+        if (exp < 0.2f) {
+            val arcBaseAlpha = (1f - exp / 0.2f) * alpha
+            drawCurvedSideArcs(canvas, r, arcBaseAlpha)
+        }
 
         val saveCount = canvas.save()
         bgPaint.alpha = (255 * alpha).toInt()
         canvas.drawRoundRect(pillRect, r, r, bgPaint)
 
-        // Subtle One UI 9.5 glass rim (or bright blue calibration rim in preview mode)
-        val rimPaint = if (previewMode) previewBorderPaint else borderPaint
-        rimPaint.alpha = ((if (previewMode) 220 else if (mode == DisplayMode.EXPANDED) 60 else 38) * alpha).toInt()
-        canvas.drawRoundRect(pillRect, r, r, rimPaint)
-
+        // Clip inner aurora glow + content to the morphing rounded rectangle
         clipPath.reset()
         clipPath.addRoundRect(pillRect, r, r, Path.Direction.CW)
         canvas.clipPath(clipPath)
@@ -712,14 +955,16 @@ class DynamicIslandOverlayView(
                 title = "Nuvra Dynamic Island",
                 artist = "Kamera deliğine hizala",
                 art = null,
-                isPlaying = true
+                isPlaying = true,
+                durationMs = 210_000L,
+                positionMs = 64_000L
             )
         } else if (mode == DisplayMode.EXPANDED) {
-            // Idle punch-hole tap quick-peek card
             val nowTime = timeFormat.format(Date())
             val pct = readBatteryPct()
             IslandActivity.Ongoing(
                 id = "idle_peek",
+                kind = OngoingKind.GENERIC,
                 appName = "Nuvra",
                 title = "Nuvra • $nowTime",
                 subtitle = "Pil %$pct • Aktif etkinlik yok",
@@ -730,21 +975,113 @@ class DynamicIslandOverlayView(
             null
         }
 
+        // Album-art / module ambient aurora glow inside the expanded card
+        if (active != null && exp > 0.25f) {
+            drawAmbientAuroraGlow(canvas, active, ((exp - 0.25f) / 0.75f) * alpha)
+        }
+
+        // Apply horizontal carousel slide + crossfade to inner content
         if (active != null) {
-            val exp = expandSpring.value.coerceIn(0f, 1f)
+            val contentSave = canvas.save()
+            canvas.translate(contentSlideSpring.value, 0f)
+            val cFade = contentFadeSpring.value.coerceIn(0f, 1f)
+
             if (exp < 0.35f) {
-                val compactAlpha = ((1f - exp / 0.35f) * alpha).coerceIn(0f, 1f)
+                val compactAlpha = ((1f - exp / 0.35f) * alpha * cFade).coerceIn(0f, 1f)
                 drawCompactContent(canvas, active, compactAlpha)
             } else if (mode == DisplayMode.ALERT && exp < 0.75f) {
-                val alertAlpha = (((exp - 0.2f) / 0.25f) * alpha).coerceIn(0f, 1f)
+                val alertAlpha = (((exp - 0.2f) / 0.25f) * alpha * cFade).coerceIn(0f, 1f)
                 drawAlertContent(canvas, active, alertAlpha)
             } else {
-                val expAlpha = (((exp - 0.35f) / 0.65f) * alpha).coerceIn(0f, 1f)
+                val expAlpha = (((exp - 0.35f) / 0.65f) * alpha * cFade).coerceIn(0f, 1f)
                 drawExpandedContent(canvas, active, expAlpha)
             }
+            canvas.restoreToCount(contentSave)
         }
 
         canvas.restoreToCount(saveCount)
+
+        // Subtle One UI 9.5 glass rim on top of the clipped body
+        val rimPaint = if (previewMode) previewBorderPaint else borderPaint
+        rimPaint.alpha = ((if (previewMode) 220 else if (mode == DisplayMode.EXPANDED) 65 else 42) * alpha).toInt()
+        canvas.drawRoundRect(pillRect, r, r, rimPaint)
+    }
+
+    /**
+     * Draws the signature One UI 9.5 curved side slivers "(" on left / ")" on right
+     * indicating additional live panels accessible via horizontal swipe.
+     */
+    private fun drawCurvedSideArcs(canvas: Canvas, pillRadius: Float, baseAlpha: Float) {
+        val gap = dpToPx(4.2f)
+        val arcDiameter = pillRadius * 2f
+        val leftA = (leftArcSpring.value * baseAlpha).coerceIn(0f, 1f)
+        val rightA = (rightArcSpring.value * baseAlpha).coerceIn(0f, 1f)
+
+        if (rightA > 0.02f) {
+            arcRect.set(
+                pillRect.right - arcDiameter + gap,
+                pillRect.top + dpToPx(2.5f),
+                pillRect.right + gap,
+                pillRect.bottom - dpToPx(2.5f)
+            )
+            sideArcRimPaint.alpha = (95 * rightA).toInt()
+            sideArcPaint.alpha = (235 * rightA).toInt()
+            canvas.drawArc(arcRect, -34f, 68f, false, sideArcRimPaint)
+            canvas.drawArc(arcRect, -34f, 68f, false, sideArcPaint)
+        }
+
+        if (leftA > 0.02f) {
+            arcRect.set(
+                pillRect.left - gap,
+                pillRect.top + dpToPx(2.5f),
+                pillRect.left + arcDiameter - gap,
+                pillRect.bottom - dpToPx(2.5f)
+            )
+            sideArcRimPaint.alpha = (95 * leftA).toInt()
+            sideArcPaint.alpha = (235 * leftA).toInt()
+            canvas.drawArc(arcRect, 146f, 68f, false, sideArcRimPaint)
+            canvas.drawArc(arcRect, 146f, 68f, false, sideArcPaint)
+        }
+    }
+
+    /**
+     * Renders a soft, organically drifting dual-tone aurora halo behind the expanded card
+     * using the album cover's extracted dominant colors (or module accent).
+     */
+    private fun drawAmbientAuroraGlow(canvas: Canvas, activity: IslandActivity, alpha: Float) {
+        if (alpha <= 0.02f) return
+        if (activity is IslandActivity.Media && !config.albumGlow) return
+
+        val primaryColor = when (activity) {
+            is IslandActivity.Media -> activity.glowPrimaryColor
+            else -> activity.accentColor
+        }
+        val secondaryColor = when (activity) {
+            is IslandActivity.Media -> activity.glowSecondaryColor
+            else -> Color.parseColor("#1D4ED8")
+        }
+
+        val driftX = sin(glowPhase) * dpToPx(26f)
+        val driftY = cos(glowPhase * 0.8f) * dpToPx(14f)
+
+        val gx1 = pillRect.left + pillRect.width() * 0.25f + driftX
+        val gy1 = pillRect.top + pillRect.height() * 0.30f + driftY
+        val r1 = pillRect.width() * 0.62f
+
+        val pAlpha1 = (88 * alpha).toInt().coerceIn(0, 255)
+        val c1Start = Color.argb(pAlpha1, Color.red(primaryColor), Color.green(primaryColor), Color.blue(primaryColor))
+        glowPaint.shader = RadialGradient(gx1, gy1, max(10f, r1), c1Start, Color.TRANSPARENT, Shader.TileMode.CLAMP)
+        canvas.drawRect(pillRect, glowPaint)
+
+        val gx2 = pillRect.right - pillRect.width() * 0.22f - driftX * 0.8f
+        val gy2 = pillRect.bottom - pillRect.height() * 0.24f - driftY * 0.8f
+        val r2 = pillRect.width() * 0.56f
+
+        val pAlpha2 = (74 * alpha).toInt().coerceIn(0, 255)
+        val c2Start = Color.argb(pAlpha2, Color.red(secondaryColor), Color.green(secondaryColor), Color.blue(secondaryColor))
+        glowPaint.shader = RadialGradient(gx2, gy2, max(10f, r2), c2Start, Color.TRANSPARENT, Shader.TileMode.CLAMP)
+        canvas.drawRect(pillRect, glowPaint)
+        glowPaint.shader = null
     }
 
     private fun drawCompactContent(canvas: Canvas, activity: IslandActivity, alpha: Float) {
@@ -756,36 +1093,42 @@ class DynamicIslandOverlayView(
 
         when (activity) {
             is IslandActivity.Media -> {
-                drawCircularBitmapOrAccent(canvas, activity.art, leftCx, cy, iconSize / 2f, activity.accentColor, alpha)
-                drawWaveformBars(canvas, pillRect.right - pad - dpToPx(16f), cy, activity.accentColor, activity.isPlaying, alpha)
+                drawCircularBitmapOrAccent(canvas, activity.art, leftCx, cy, iconSize / 2f, activity.glowPrimaryColor, alpha)
+                drawWaveformBars(canvas, pillRect.right - pad - dpToPx(16f), cy, activity.glowPrimaryColor, activity.isPlaying, alpha)
+            }
+
+            is IslandActivity.Flashlight -> {
+                accentPaint.color = activity.accentColor
+                accentPaint.alpha = (255 * alpha).toInt()
+                canvas.drawCircle(leftCx, cy, dpToPx(6f), accentPaint)
+                drawCompactBadge(canvas, "Fener", activity.accentColor, pillRect.right - pad, cy, alpha)
+            }
+
+            is IslandActivity.Dnd -> {
+                accentPaint.color = activity.accentColor
+                accentPaint.alpha = (255 * alpha).toInt()
+                canvas.drawCircle(leftCx, cy, dpToPx(6f), accentPaint)
+                drawCompactBadge(canvas, "Sessiz", activity.accentColor, pillRect.right - pad, cy, alpha)
             }
 
             is IslandActivity.Charging -> {
                 accentPaint.color = activity.accentColor
                 accentPaint.alpha = (255 * alpha).toInt()
                 canvas.drawCircle(leftCx, cy, dpToPx(5.5f), accentPaint)
-
-                compactTextPaint.color = activity.accentColor
-                compactTextPaint.alpha = (255 * alpha).toInt()
-                compactTextPaint.textAlign = Paint.Align.RIGHT
-                val pctText = "${activity.batteryPct}%"
-                val textY = cy - (compactTextPaint.descent() + compactTextPaint.ascent()) / 2f
-                canvas.drawText(pctText, pillRect.right - pad - dpToPx(2f), textY, compactTextPaint)
+                drawCompactBadge(canvas, "${activity.batteryPct}%", activity.accentColor, pillRect.right - pad, cy, alpha)
             }
 
             is IslandActivity.Ongoing -> {
-                drawCircularBitmapOrAccent(canvas, activity.icon, leftCx, cy, iconSize / 2f, activity.accentColor, alpha)
-                compactTextPaint.color = Color.WHITE
-                compactTextPaint.alpha = (235 * alpha).toInt()
-                compactTextPaint.textAlign = Paint.Align.RIGHT
-                val shortLabel = TextUtils.ellipsize(
-                    activity.subtitle.ifEmpty { activity.title },
-                    compactTextPaint,
-                    dpToPx(48f),
-                    TextUtils.TruncateAt.END
-                ).toString()
-                val textY = cy - (compactTextPaint.descent() + compactTextPaint.ascent()) / 2f
-                canvas.drawText(shortLabel, pillRect.right - pad, textY, compactTextPaint)
+                if (activity.kind == OngoingKind.RECORDER) {
+                    accentPaint.color = Color.parseColor("#EF4444")
+                    accentPaint.alpha = ((170 + 85 * sin(wavePhase)).toInt() * alpha).toInt().coerceIn(0, 255)
+                    canvas.drawCircle(leftCx, cy, dpToPx(5.5f), accentPaint)
+                    drawWaveformBars(canvas, pillRect.right - pad - dpToPx(16f), cy, Color.parseColor("#EF4444"), true, alpha)
+                } else {
+                    drawCircularBitmapOrAccent(canvas, activity.icon, leftCx, cy, iconSize / 2f, activity.accentColor, alpha)
+                    val label = activity.compactBadge.ifEmpty { activity.subtitle.ifEmpty { activity.title } }
+                    drawCompactBadge(canvas, label, Color.WHITE, pillRect.right - pad, cy, alpha)
+                }
             }
 
             is IslandActivity.Alert -> {
@@ -797,6 +1140,15 @@ class DynamicIslandOverlayView(
         }
     }
 
+    private fun drawCompactBadge(canvas: Canvas, text: String, color: Int, rightX: Float, cy: Float, alpha: Float) {
+        compactTextPaint.color = color
+        compactTextPaint.alpha = (245 * alpha).toInt()
+        compactTextPaint.textAlign = Paint.Align.RIGHT
+        val shortLabel = TextUtils.ellipsize(text, compactTextPaint, dpToPx(54f), TextUtils.TruncateAt.END).toString()
+        val textY = cy - (compactTextPaint.descent() + compactTextPaint.ascent()) / 2f
+        canvas.drawText(shortLabel, rightX, textY, compactTextPaint)
+    }
+
     private fun drawAlertContent(canvas: Canvas, activity: IslandActivity, alpha: Float) {
         if (alpha <= 0.02f) return
         val alert = activity as? IslandActivity.Alert ?: return
@@ -805,14 +1157,8 @@ class DynamicIslandOverlayView(
         val iconSize = dpToPx(38f)
 
         drawRoundedBitmapOrAccent(
-            canvas,
-            alert.icon,
-            pillRect.left + pad,
-            cy - iconSize / 2f,
-            iconSize,
-            dpToPx(12f),
-            alert.accentColor,
-            alpha
+            canvas, alert.icon, pillRect.left + pad, cy - iconSize / 2f,
+            iconSize, dpToPx(12f), alert.accentColor, alpha
         )
 
         val textLeft = pillRect.left + pad + iconSize + dpToPx(12f)
@@ -831,136 +1177,291 @@ class DynamicIslandOverlayView(
 
     private fun drawExpandedContent(canvas: Canvas, activity: IslandActivity, alpha: Float) {
         if (alpha <= 0.02f) return
-        val pad = dpToPx(18f)
-        val artSize = dpToPx(50f)
-        val headerTop = pillRect.top + dpToPx(22f)
-
-        val artBitmap: Bitmap? = when (activity) {
-            is IslandActivity.Media -> activity.art
-            is IslandActivity.Ongoing -> activity.icon
-            is IslandActivity.Alert -> activity.icon
-            is IslandActivity.Charging -> null
-        }
-
-        val titleText: String = when (activity) {
-            is IslandActivity.Media -> activity.title
-            is IslandActivity.Ongoing -> activity.title
-            is IslandActivity.Alert -> activity.title
-            is IslandActivity.Charging -> if (activity.isFast) "Hızlı Şarj Oluyor" else "Şarj Oluyor"
-        }
-
-        val subText: String = when (activity) {
-            is IslandActivity.Media -> activity.artist.ifEmpty { "Medya Çalıyor" }
-            is IslandActivity.Ongoing -> activity.subtitle.ifEmpty { activity.appName }
-            is IslandActivity.Alert -> activity.message.ifEmpty { activity.appName }
-            is IslandActivity.Charging -> "Pil seviyesi %${activity.batteryPct}"
-        }
-
-        drawRoundedBitmapOrAccent(
-            canvas,
-            artBitmap,
-            pillRect.left + pad,
-            headerTop,
-            artSize,
-            dpToPx(14f),
-            activity.accentColor,
-            alpha
-        )
-
-        val textLeft = pillRect.left + pad + artSize + dpToPx(14f)
-        val textRight = pillRect.right - pad - dpToPx(22f)
-        val availW = max(dpToPx(80f), textRight - textLeft)
-
-        titlePaint.textSize = dpToPx(15.5f)
-        titlePaint.alpha = (255 * alpha).toInt()
-        val ellipsizedTitle = TextUtils.ellipsize(titleText, titlePaint, availW, TextUtils.TruncateAt.END).toString()
-        canvas.drawText(ellipsizedTitle, textLeft, headerTop + dpToPx(20f), titlePaint)
-
-        subtitlePaint.textSize = dpToPx(13f)
-        subtitlePaint.alpha = (185 * alpha).toInt()
-        val ellipsizedSub = TextUtils.ellipsize(subText, subtitlePaint, availW, TextUtils.TruncateAt.END).toString()
-        canvas.drawText(ellipsizedSub, textLeft, headerTop + dpToPx(39f), subtitlePaint)
 
         if (activity is IslandActivity.Media) {
-            drawWaveformBars(
-                canvas,
-                pillRect.right - pad - dpToPx(14f),
-                headerTop + dpToPx(22f),
-                activity.accentColor,
-                activity.isPlaying,
-                alpha
-            )
-        }
-
-        val controlsY = pillRect.bottom - dpToPx(36f)
-        if (activity is IslandActivity.Media) {
-            val cx = pillRect.centerX()
-            val btnR = dpToPx(20f)
-            val gap = dpToPx(66f)
-
-            prevBtnRect.set(cx - gap - btnR, controlsY - btnR, cx - gap + btnR, controlsY + btnR)
-            playBtnRect.set(cx - btnR, controlsY - btnR, cx + btnR, controlsY + btnR)
-            nextBtnRect.set(cx + gap - btnR, controlsY - btnR, cx + gap + btnR, controlsY + btnR)
-
-            subtleButtonPaint.alpha = (36 * alpha).toInt()
-            canvas.drawCircle(prevBtnRect.centerX(), prevBtnRect.centerY(), btnR, subtleButtonPaint)
-            canvas.drawCircle(nextBtnRect.centerX(), nextBtnRect.centerY(), btnR, subtleButtonPaint)
-
-            accentPaint.color = Color.parseColor("#2563EB")
-            accentPaint.alpha = (255 * alpha).toInt()
-            canvas.drawCircle(playBtnRect.centerX(), playBtnRect.centerY(), btnR + dpToPx(2f), accentPaint)
-
-            iconPaint.alpha = (255 * alpha).toInt()
-            drawPrevIcon(canvas, prevBtnRect.centerX(), prevBtnRect.centerY())
-            drawPlayPauseIcon(canvas, playBtnRect.centerX(), playBtnRect.centerY(), activity.isPlaying)
-            drawNextIcon(canvas, nextBtnRect.centerX(), nextBtnRect.centerY())
+            drawExpandedMediaCard(canvas, activity, alpha)
         } else {
-            val btnH = dpToPx(34f)
-            val btnTop = controlsY - btnH / 2f
-            val midGap = dpToPx(10f)
-            val halfW = (pillRect.width() - pad * 2f - midGap) / 2f
-
-            openBtnRect.set(pillRect.left + pad, btnTop, pillRect.left + pad + halfW, btnTop + btnH)
-            closeBtnRect.set(openBtnRect.right + midGap, btnTop, pillRect.right - pad, btnTop + btnH)
-
-            accentPaint.color = Color.parseColor("#2563EB")
-            accentPaint.alpha = (255 * alpha).toInt()
-            canvas.drawRoundRect(openBtnRect, btnH / 2f, btnH / 2f, accentPaint)
-
-            subtleButtonPaint.alpha = (40 * alpha).toInt()
-            canvas.drawRoundRect(closeBtnRect, btnH / 2f, btnH / 2f, subtleButtonPaint)
-
-            compactTextPaint.color = Color.WHITE
-            compactTextPaint.alpha = (255 * alpha).toInt()
-            compactTextPaint.textAlign = Paint.Align.CENTER
-            val ty = controlsY - (compactTextPaint.descent() + compactTextPaint.ascent()) / 2f
-            val openLabel = if (activity.id == "idle_peek") "Nuvra'yı Aç" else "Aç"
-            canvas.drawText(openLabel, openBtnRect.centerX(), ty, compactTextPaint)
-            canvas.drawText("Kapat", closeBtnRect.centerX(), ty, compactTextPaint)
+            drawExpandedGenericCard(canvas, activity, alpha)
         }
 
-        if (persistentActivities.size > 1) {
-            val dotR = dpToPx(2.4f)
+        // Page indicator dots when multiple live panels exist
+        if (persistentActivities.size > 1 && transientActivity == null) {
+            val dotR = dpToPx(2.3f)
             val dotGap = dpToPx(8f)
             val totalW = (persistentActivities.size - 1) * dotGap
             val startX = pillRect.centerX() - totalW / 2f
             val dotY = pillRect.bottom - dpToPx(8f)
             for (i in persistentActivities.indices) {
-                accentPaint.color = if (i == currentIndex) Color.parseColor("#60A5FA") else Color.argb(90, 255, 255, 255)
-                accentPaint.alpha = (255 * alpha).toInt()
+                accentPaint.color = if (i == currentIndex) Color.WHITE else Color.argb(80, 255, 255, 255)
+                accentPaint.alpha = (240 * alpha).toInt()
                 canvas.drawCircle(startX + i * dotGap, dotY, dotR, accentPaint)
             }
         }
     }
 
+    private fun drawExpandedMediaCard(canvas: Canvas, media: IslandActivity.Media, alpha: Float) {
+        val pad = dpToPx(18f)
+        val artSize = dpToPx(50f)
+        val headerTop = pillRect.top + dpToPx(20f)
+
+        // Album Art
+        drawRoundedBitmapOrAccent(
+            canvas, media.art, pillRect.left + pad, headerTop,
+            artSize, dpToPx(14f), media.glowPrimaryColor, alpha
+        )
+
+        // Song Title & Artist
+        val textLeft = pillRect.left + pad + artSize + dpToPx(13f)
+        val textRight = pillRect.right - pad - dpToPx(24f)
+        val availW = max(dpToPx(80f), textRight - textLeft)
+
+        titlePaint.textSize = dpToPx(15.5f)
+        titlePaint.alpha = (255 * alpha).toInt()
+        val titleStr = TextUtils.ellipsize(media.title, titlePaint, availW, TextUtils.TruncateAt.END).toString()
+        canvas.drawText(titleStr, textLeft, headerTop + dpToPx(19f), titlePaint)
+
+        subtitlePaint.textSize = dpToPx(12.5f)
+        subtitlePaint.alpha = (190 * alpha).toInt()
+        val artistStr = TextUtils.ellipsize(media.artist.ifEmpty { "Medya Çalıyor" }, subtitlePaint, availW, TextUtils.TruncateAt.END).toString()
+        canvas.drawText(artistStr, textLeft, headerTop + dpToPx(38f), subtitlePaint)
+
+        // Top-right equalizer tinted with album color
+        drawWaveformBars(
+            canvas, pillRect.right - pad - dpToPx(14f),
+            headerTop + dpToPx(22f), media.glowPrimaryColor, media.isPlaying, alpha
+        )
+
+        // 1-Line Synced Live Lyric (if enabled & available)
+        val currentPosMs = if (isScrubbingSeekbar && media.durationMs > 0L) {
+            (scrubFraction * media.durationMs).toLong()
+        } else {
+            media.estimatedPositionMs()
+        }
+
+        val activeLyric = if (config.showLyrics && media.lyrics.isNotEmpty()) {
+            LyricsFetcher.findActiveLine(media.lyrics, currentPosMs)
+        } else {
+            null
+        }
+
+        if (activeLyric != lastDisplayedLyric) {
+            lastDisplayedLyric = activeLyric
+            lyricSlideSpring.value = dpToPx(8f)
+            lyricSlideSpring.target = 0f
+            lyricAlphaSpring.value = 0f
+            lyricAlphaSpring.target = 1f
+            startLoopIfNeeded()
+        }
+
+        val lyricY = headerTop + artSize + dpToPx(18f)
+        if (!activeLyric.isNullOrBlank()) {
+            val lAlpha = (alpha * lyricAlphaSpring.value.coerceIn(0f, 1f))
+            lyricPaint.alpha = (230 * lAlpha).toInt()
+            val lyricW = pillRect.width() - pad * 2f
+            val ellipLyric = TextUtils.ellipsize("♪ $activeLyric", lyricPaint, lyricW, TextUtils.TruncateAt.END).toString()
+            canvas.drawText(ellipLyric, pillRect.left + pad, lyricY + lyricSlideSpring.value, lyricPaint)
+        }
+
+        // Interactive Seekbar (Kaydırma Çubuğu)
+        val seekY = lyricY + dpToPx(18f)
+        val trackH = dpToPx(4.5f)
+        val trackLeft = pillRect.left + pad
+        val trackRight = pillRect.right - pad
+        seekBarDrawRect.set(trackLeft, seekY - trackH / 2f, trackRight, seekY + trackH / 2f)
+        seekBarTouchRect.set(trackLeft - dpToPx(8f), seekY - dpToPx(14f), trackRight + dpToPx(8f), seekY + dpToPx(14f))
+
+        val progressFrac = when {
+            isScrubbingSeekbar -> scrubFraction
+            media.durationMs > 0L -> (currentPosMs.toFloat() / media.durationMs.toFloat()).coerceIn(0f, 1f)
+            else -> 0f
+        }
+
+        // Track background
+        subtleButtonPaint.alpha = (55 * alpha).toInt()
+        canvas.drawRoundRect(seekBarDrawRect, trackH / 2f, trackH / 2f, subtleButtonPaint)
+
+        // Track filled progress
+        val fillX = trackLeft + seekBarDrawRect.width() * progressFrac
+        accentPaint.color = media.glowPrimaryColor
+        accentPaint.alpha = (255 * alpha).toInt()
+        if (fillX > trackLeft + dpToPx(1f)) {
+            canvas.drawRoundRect(trackLeft, seekBarDrawRect.top, fillX, seekBarDrawRect.bottom, trackH / 2f, trackH / 2f, accentPaint)
+        }
+
+        // Scrub thumb knob
+        val knobR = if (isScrubbingSeekbar) dpToPx(6.8f) else dpToPx(4.8f)
+        iconPaint.alpha = (255 * alpha).toInt()
+        canvas.drawCircle(fillX, seekY, knobR, iconPaint)
+
+        // Elapsed & Total timestamps
+        val tsY = seekY + dpToPx(15f)
+        timeStampPaint.alpha = (165 * alpha).toInt()
+        timeStampPaint.textAlign = Paint.Align.LEFT
+        canvas.drawText(formatDuration(currentPosMs), trackLeft, tsY, timeStampPaint)
+        timeStampPaint.textAlign = Paint.Align.RIGHT
+        val durLabel = if (media.durationMs > 0L) formatDuration(media.durationMs) else "--:--"
+        canvas.drawText(durLabel, trackRight, tsY, timeStampPaint)
+
+        // 5-Button Media Controls: [Shuffle] [Prev] [Play/Pause] [Next] [Repeat]
+        val controlsY = pillRect.bottom - dpToPx(36f)
+        val cx = pillRect.centerX()
+        val playR = dpToPx(21f)
+        val navR = dpToPx(18f)
+        val sideR = dpToPx(16f)
+        val navGap = dpToPx(56f)
+        val sideGap = dpToPx(108f)
+
+        shuffleBtnRect.set(cx - sideGap - sideR, controlsY - sideR, cx - sideGap + sideR, controlsY + sideR)
+        prevBtnRect.set(cx - navGap - navR, controlsY - navR, cx - navGap + navR, controlsY + navR)
+        playBtnRect.set(cx - playR, controlsY - playR, cx + playR, controlsY + playR)
+        nextBtnRect.set(cx + navGap - navR, controlsY - navR, cx + navGap + navR, controlsY + navR)
+        repeatBtnRect.set(cx + sideGap - sideR, controlsY - sideR, cx + sideGap + sideR, controlsY + sideR)
+
+        subtleButtonPaint.alpha = (34 * alpha).toInt()
+        canvas.drawCircle(prevBtnRect.centerX(), prevBtnRect.centerY(), navR, subtleButtonPaint)
+        canvas.drawCircle(nextBtnRect.centerX(), nextBtnRect.centerY(), navR, subtleButtonPaint)
+
+        accentPaint.color = media.glowPrimaryColor
+        accentPaint.alpha = (255 * alpha).toInt()
+        canvas.drawCircle(playBtnRect.centerX(), playBtnRect.centerY(), playR, accentPaint)
+
+        iconPaint.alpha = (255 * alpha).toInt()
+        drawPrevIcon(canvas, prevBtnRect.centerX(), prevBtnRect.centerY())
+        drawPlayPauseIcon(canvas, playBtnRect.centerX(), playBtnRect.centerY(), media.isPlaying)
+        drawNextIcon(canvas, nextBtnRect.centerX(), nextBtnRect.centerY())
+
+        drawShuffleIcon(canvas, shuffleBtnRect.centerX(), shuffleBtnRect.centerY(), media.shuffleEnabled, media.glowPrimaryColor, alpha)
+        drawRepeatIcon(canvas, repeatBtnRect.centerX(), repeatBtnRect.centerY(), media.repeatMode, media.glowPrimaryColor, alpha)
+    }
+
+    private fun drawExpandedGenericCard(canvas: Canvas, activity: IslandActivity, alpha: Float) {
+        val pad = dpToPx(18f)
+        val artSize = dpToPx(48f)
+        val headerTop = pillRect.top + dpToPx(20f)
+
+        val artBitmap: Bitmap? = when (activity) {
+            is IslandActivity.Ongoing -> activity.icon
+            is IslandActivity.Alert -> activity.icon
+            else -> null
+        }
+
+        val titleText: String = when (activity) {
+            is IslandActivity.Ongoing -> activity.title
+            is IslandActivity.Alert -> activity.title
+            is IslandActivity.Charging -> if (activity.isFast) "Hızlı Şarj Oluyor" else "Şarj Oluyor"
+            is IslandActivity.Flashlight -> "El Feneri Açık"
+            is IslandActivity.Dnd -> "Rahatsız Etme Açık"
+            else -> "Nuvra"
+        }
+
+        val subText: String = when (activity) {
+            is IslandActivity.Ongoing -> activity.subtitle.ifEmpty { activity.appName }
+            is IslandActivity.Alert -> activity.message.ifEmpty { activity.appName }
+            is IslandActivity.Charging -> "Pil seviyesi %${activity.batteryPct}"
+            is IslandActivity.Flashlight -> "Kapatmak için aşağıdaki butona dokun"
+            is IslandActivity.Dnd -> "Bildirim sesleri susturuldu"
+            else -> ""
+        }
+
+        drawRoundedBitmapOrAccent(
+            canvas, artBitmap, pillRect.left + pad, headerTop,
+            artSize, dpToPx(14f), activity.accentColor, alpha
+        )
+
+        val textLeft = pillRect.left + pad + artSize + dpToPx(14f)
+        val availW = max(dpToPx(80f), pillRect.right - pad - textLeft)
+
+        titlePaint.textSize = dpToPx(15.5f)
+        titlePaint.alpha = (255 * alpha).toInt()
+        canvas.drawText(
+            TextUtils.ellipsize(titleText, titlePaint, availW, TextUtils.TruncateAt.END).toString(),
+            textLeft, headerTop + dpToPx(19f), titlePaint
+        )
+
+        subtitlePaint.textSize = dpToPx(13f)
+        subtitlePaint.alpha = (185 * alpha).toInt()
+        canvas.drawText(
+            TextUtils.ellipsize(subText, subtitlePaint, availW, TextUtils.TruncateAt.END).toString(),
+            textLeft, headerTop + dpToPx(38f), subtitlePaint
+        )
+
+        val controlsY = pillRect.bottom - dpToPx(36f)
+        val btnH = dpToPx(34f)
+        val btnTop = controlsY - btnH / 2f
+        val midGap = dpToPx(10f)
+        val halfW = (pillRect.width() - pad * 2f - midGap) / 2f
+
+        openBtnRect.set(pillRect.left + pad, btnTop, pillRect.left + pad + halfW, btnTop + btnH)
+        closeBtnRect.set(openBtnRect.right + midGap, btnTop, pillRect.right - pad, btnTop + btnH)
+
+        accentPaint.color = if (activity is IslandActivity.Flashlight) Color.parseColor("#F59E0B") else Color.parseColor("#2563EB")
+        accentPaint.alpha = (255 * alpha).toInt()
+        canvas.drawRoundRect(openBtnRect, btnH / 2f, btnH / 2f, accentPaint)
+
+        subtleButtonPaint.alpha = (42 * alpha).toInt()
+        canvas.drawRoundRect(closeBtnRect, btnH / 2f, btnH / 2f, subtleButtonPaint)
+
+        compactTextPaint.color = Color.WHITE
+        compactTextPaint.alpha = (255 * alpha).toInt()
+        compactTextPaint.textAlign = Paint.Align.CENTER
+        val ty = controlsY - (compactTextPaint.descent() + compactTextPaint.ascent()) / 2f
+
+        val primaryLabel = when (activity) {
+            is IslandActivity.Flashlight -> "Feneri Kapat"
+            is IslandActivity.Dnd -> "Ayarlar"
+            else -> if (activity.id == "idle_peek") "Nuvra'yı Aç" else "Aç"
+        }
+        canvas.drawText(primaryLabel, openBtnRect.centerX(), ty, compactTextPaint)
+        canvas.drawText("Kapat", closeBtnRect.centerX(), ty, compactTextPaint)
+    }
+
+    private fun drawShuffleIcon(canvas: Canvas, cx: Float, cy: Float, active: Boolean, activeColor: Int, alpha: Float) {
+        iconStrokePaint.color = if (active) activeColor else Color.argb(175, 255, 255, 255)
+        iconStrokePaint.alpha = ((if (active) 255 else 170) * alpha).toInt()
+        val s = dpToPx(5.5f)
+        // Crossing arrows
+        canvas.drawLine(cx - s, cy - s * 0.7f, cx + s, cy + s * 0.7f, iconStrokePaint)
+        canvas.drawLine(cx - s, cy + s * 0.7f, cx + s, cy - s * 0.7f, iconStrokePaint)
+        // Small arrowheads on right
+        canvas.drawLine(cx + s - dpToPx(3f), cy - s * 0.7f, cx + s, cy - s * 0.7f, iconStrokePaint)
+        canvas.drawLine(cx + s - dpToPx(3f), cy + s * 0.7f, cx + s, cy + s * 0.7f, iconStrokePaint)
+        if (active) {
+            accentPaint.color = activeColor
+            accentPaint.alpha = (255 * alpha).toInt()
+            canvas.drawCircle(cx, cy + dpToPx(10f), dpToPx(2f), accentPaint)
+        }
+    }
+
+    private fun drawRepeatIcon(canvas: Canvas, cx: Float, cy: Float, repeatMode: Int, activeColor: Int, alpha: Float) {
+        val active = repeatMode > 0
+        iconStrokePaint.color = if (active) activeColor else Color.argb(175, 255, 255, 255)
+        iconStrokePaint.alpha = ((if (active) 255 else 170) * alpha).toInt()
+        val rx = dpToPx(6.2f)
+        val ry = dpToPx(4.2f)
+        val rect = RectF(cx - rx, cy - ry, cx + rx, cy + ry)
+        canvas.drawRoundRect(rect, dpToPx(3f), dpToPx(3f), iconStrokePaint)
+        if (repeatMode == 2) {
+            timeStampPaint.color = activeColor
+            timeStampPaint.alpha = (255 * alpha).toInt()
+            timeStampPaint.textAlign = Paint.Align.CENTER
+            canvas.drawText("1", cx, cy + dpToPx(3.5f), timeStampPaint)
+        }
+        if (active) {
+            accentPaint.color = activeColor
+            accentPaint.alpha = (255 * alpha).toInt()
+            canvas.drawCircle(cx, cy + dpToPx(10f), dpToPx(2f), accentPaint)
+        }
+    }
+
+    private fun formatDuration(ms: Long): String {
+        val totalSec = (ms / 1000L).coerceAtLeast(0L)
+        val mins = totalSec / 60L
+        val secs = totalSec % 60L
+        return String.format(Locale.getDefault(), "%d:%02d", mins, secs)
+    }
+
     private fun drawCircularBitmapOrAccent(
-        canvas: Canvas,
-        bmp: Bitmap?,
-        cx: Float,
-        cy: Float,
-        radius: Float,
-        accent: Int,
-        alpha: Float
+        canvas: Canvas, bmp: Bitmap?, cx: Float, cy: Float, radius: Float, accent: Int, alpha: Float
     ) {
         if (bmp != null && !bmp.isRecycled) {
             val save = canvas.save()
@@ -980,14 +1481,7 @@ class DynamicIslandOverlayView(
     }
 
     private fun drawRoundedBitmapOrAccent(
-        canvas: Canvas,
-        bmp: Bitmap?,
-        left: Float,
-        top: Float,
-        size: Float,
-        cornerRadius: Float,
-        accent: Int,
-        alpha: Float
+        canvas: Canvas, bmp: Bitmap?, left: Float, top: Float, size: Float, cornerRadius: Float, accent: Int, alpha: Float
     ) {
         artRect.set(left, top, left + size, top + size)
         if (bmp != null && !bmp.isRecycled) {
@@ -1007,14 +1501,9 @@ class DynamicIslandOverlayView(
     }
 
     private fun drawWaveformBars(
-        canvas: Canvas,
-        startX: Float,
-        cy: Float,
-        accent: Int,
-        playing: Boolean,
-        alpha: Float
+        canvas: Canvas, startX: Float, cy: Float, tintColor: Int, playing: Boolean, alpha: Float
     ) {
-        accentPaint.color = Color.parseColor("#60A5FA")
+        accentPaint.color = if (tintColor == Color.BLACK) Color.parseColor("#60A5FA") else tintColor
         accentPaint.alpha = (240 * alpha).toInt()
         val barW = dpToPx(2.4f)
         val barGap = dpToPx(4.2f)
@@ -1023,11 +1512,7 @@ class DynamicIslandOverlayView(
         val phases = floatArrayOf(0f, 1.3f, 2.6f, 0.7f)
 
         for (i in 0..3) {
-            val amp = if (playing) {
-                (0.5f + 0.5f * sin(wavePhase + phases[i]).toFloat())
-            } else {
-                0.2f
-            }
+            val amp = if (playing) (0.5f + 0.5f * sin(wavePhase + phases[i]).toFloat()) else 0.2f
             val h = minH + (maxH - minH) * amp
             val x = startX + i * barGap
             canvas.drawRoundRect(x, cy - h / 2f, x + barW, cy + h / 2f, barW / 2f, barW / 2f, accentPaint)

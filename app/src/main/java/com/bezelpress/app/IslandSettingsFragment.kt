@@ -182,10 +182,98 @@ class IslandSettingsFragment : Fragment(R.layout.fragment_island_settings) {
             val defaults = BezelPrefs.resetIsland(requireContext())
             config = defaults
             applyConfigToUi(defaults)
+            populateLiveModuleSwitches(view.findViewById(R.id.liveModulesContainer))
             (activity as? MainActivity)?.onIslandConfigChanged(defaults)
         }
 
+        populateLiveModuleSwitches(view.findViewById(R.id.liveModulesContainer))
         MainActivity.animateStaggeredEntrance(content)
+    }
+
+    private fun populateLiveModuleSwitches(container: android.widget.LinearLayout) {
+        container.removeAllViews()
+        val ctx = requireContext()
+        val density = resources.displayMetrics.density
+
+        data class ModuleItem(
+            val title: String,
+            val subtitle: String,
+            val getter: (IslandConfig) -> Boolean,
+            val setter: (IslandConfig, Boolean) -> IslandConfig
+        )
+
+        val items = listOf(
+            ModuleItem("Eşitlenmiş Şarkı Sözleri", "Çalan şarkının anlık 1 satırlık sözünü göster", { it.showLyrics }, { c, v -> c.copy(showLyrics = v) }),
+            ModuleItem("Albüm Kapağı Harelenmesi", "Kapak renkleriyle arka planda canlı ışık efekti", { it.albumGlow }, { c, v -> c.copy(albumGlow = v) }),
+            ModuleItem("El Feneri", "Fener açıldığında göster ve adadan tek tıkla kapat", { it.showFlashlight }, { c, v -> c.copy(showFlashlight = v) }),
+            ModuleItem("Rahatsız Etme", "Sessiz / Rahatsız Etme modu aktifken göster", { it.showDnd }, { c, v -> c.copy(showDnd = v) }),
+            ModuleItem("Saat", "Kronometre, zamanlayıcı ve aktif alarmlar", { it.showClock }, { c, v -> c.copy(showClock = v) }),
+            ModuleItem("Haritalar", "Google Haritalar / navigasyon canlı yönlendirme", { it.showMaps }, { c, v -> c.copy(showMaps = v) }),
+            ModuleItem("Ses Kaydedici", "Canlı kayıt dalga formu ve süre göstergesi", { it.showVoiceRecorder }, { c, v -> c.copy(showVoiceRecorder = v) }),
+            ModuleItem("Mevcut Mod", "Aktif Modlar ve Rutinler durumu", { it.showCurrentMode }, { c, v -> c.copy(showCurrentMode = v) }),
+            ModuleItem("Samsung Health", "Canlı egzersiz ve yürüyüş takibi", { it.showHealth }, { c, v -> c.copy(showHealth = v) }),
+            ModuleItem("Google Spor", "Canlı maç skorları", { it.showSports }, { c, v -> c.copy(showSports = v) }),
+            ModuleItem("Google Finans", "Canlı borsa ve kur takibi", { it.showFinance }, { c, v -> c.copy(showFinance = v) }),
+            ModuleItem("Samsung Notes", "Not içi canlı kayıt ve eşitleme", { it.showNotes }, { c, v -> c.copy(showNotes = v) }),
+            ModuleItem("Interpreter", "Canlı çeviri oturumu", { it.showInterpreter }, { c, v -> c.copy(showInterpreter = v) }),
+            ModuleItem("Bixby", "Bixby canlı etkileşimleri", { it.showBixby }, { c, v -> c.copy(showBixby = v) }),
+            ModuleItem("Acil Durum Paylaşımı", "SOS ve konum paylaşımı durumu", { it.showEmergency }, { c, v -> c.copy(showEmergency = v) }),
+            ModuleItem("Ses Yayını", "Auracast ve ses yayını kontrolleri", { it.showAudioBroadcast }, { c, v -> c.copy(showAudioBroadcast = v) })
+        )
+
+        items.forEachIndexed { idx, item ->
+            val row = android.widget.LinearLayout(ctx).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setPadding(0, (10 * density).toInt(), 0, (10 * density).toInt())
+            }
+
+            val textCol = android.widget.LinearLayout(ctx).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+                )
+                setPadding(0, 0, (12 * density).toInt(), 0)
+            }
+
+            val tvTitle = TextView(ctx).apply {
+                text = item.title
+                textSize = 14f
+                setTextColor(ContextCompat.getColor(ctx, R.color.text_primary))
+            }
+            val tvSub = TextView(ctx).apply {
+                text = item.subtitle
+                textSize = 11.5f
+                setTextColor(ContextCompat.getColor(ctx, R.color.text_secondary))
+            }
+            textCol.addView(tvTitle)
+            textCol.addView(tvSub)
+
+            val sw = MaterialSwitch(ctx).apply {
+                isChecked = item.getter(config)
+                setOnCheckedChangeListener { _, checked ->
+                    if (!isUpdatingUi) {
+                        saveAndApply(item.setter(config, checked))
+                    }
+                }
+            }
+
+            row.addView(textCol)
+            row.addView(sw)
+            container.addView(row)
+
+            if (idx < items.lastIndex) {
+                val divider = View(ctx).apply {
+                    layoutParams = android.widget.LinearLayout.LayoutParams(
+                        android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                        (1 * density).toInt()
+                    )
+                    setBackgroundColor(ContextCompat.getColor(ctx, R.color.stroke_subtle))
+                    alpha = 0.55f
+                }
+                container.addView(divider)
+            }
+        }
     }
 
     override fun onResume() {

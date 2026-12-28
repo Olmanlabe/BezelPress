@@ -1,6 +1,7 @@
 package com.bezelpress.app
 
 import android.accessibilityservice.AccessibilityService
+import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -9,8 +10,12 @@ import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.hardware.camera2.CameraManager
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -32,7 +37,9 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
         fun isRunning(): Boolean = instance != null
     }
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var windowManager: WindowManager? = null
+    private var cameraManager: CameraManager? = null
 
     // Bezel Press overlay
     private var bezelView: BezelOverlayView? = null
@@ -45,6 +52,22 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
     private var islandConfig: IslandConfig = IslandConfig()
     private var currentIslandWindowMode: DynamicIslandOverlayView.WindowMode =
         DynamicIslandOverlayView.WindowMode.IDLE_HOLE
+
+    private var activeTorchCameraId: String? = null
+
+    private val torchCallback = object : CameraManager.TorchCallback() {
+        override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
+            if (enabled) {
+                activeTorchCameraId = cameraId
+                if (islandConfig.enabled && islandConfig.showFlashlight) {
+                    IslandEventBus.upsertPersistent(IslandActivity.Flashlight(cameraId = cameraId))
+                }
+            } else if (activeTorchCameraId == cameraId || activeTorchCameraId == null) {
+                activeTorchCameraId = null
+                IslandEventBus.removePersistent("system_flashlight")
+            }
+        }
+    }
 
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         val updatedBezel = BezelPrefs.load(this)
@@ -61,6 +84,12 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
         val updatedIsland = BezelPrefs.loadIsland(this)
         islandConfig = updatedIsland
         islandView?.updateConfig(islandConfig)
+        if (!islandConfig.showFlashlight) {
+            IslandEventBus.removePersistent("system_flashlight")
+        } else if (activeTorchCameraId != null && islandConfig.enabled) {
+            IslandEventBus.upsertPersistent(IslandActivity.Flashlight(cameraId = activeTorchCameraId!!))
+        }
+        syncDndState()
         updateIslandWindowParams(currentIslandWindowMode)
     }
 
@@ -75,13 +104,13 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
                     if (islandConfig.enabled && islandConfig.showCharging) {
                         val pct = readBatteryPercent()
                         IslandEventBus.postTransient(
-                            IslandActivity.Charging(
-                                batteryPct = pct,
-                                isFast = true
-                            ),
+                            IslandActivity.Charging(batteryPct = pct, isFast = true),
                             durationMs = 3600L
                         )
                     }
+                }
+                NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED -> {
+                    syncDndState()
                 }
             }
         }
@@ -93,17 +122,52 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
         bezelConfig = BezelPrefs.load(this)
         islandConfig = BezelPrefs.loadIsland(this)
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        cameraManager = getSystemService(Context.CAMERA_SERVICE) as? CameraManager
 
         BezelPrefs.prefs(this).registerOnSharedPreferenceChangeListener(prefsListener)
+
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
         }
         registerReceiver(systemReceiver, filter)
+
+        try {
+            cameraManager?.registerTorchCallback(torchCallback, mainHandler)
+        } catch (_: Exception) {
+        }
 
         attachBezelOverlay()
         attachIslandOverlay()
         IslandEventBus.addListener(this)
+        syncDndState()
+    }
+
+    private fun syncDndState() {
+        if (!islandConfig.enabled || !islandConfig.showDnd) {
+            IslandEventBus.removePersistent("system_dnd")
+            return
+        }
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val dndOn = nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL &&
+                nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN
+            if (dndOn) {
+                IslandEventBus.upsertPersistent(IslandActivity.Dnd())
+            } else {
+                IslandEventBus.removePersistent("system_dnd")
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun turnOffFlashlight(cameraId: String) {
+        try {
+            cameraManager?.setTorchMode(cameraId, false)
+        } catch (_: Exception) {
+        }
+        IslandEventBus.removePersistent("system_flashlight")
     }
 
     override fun onActivitiesChanged(
@@ -114,7 +178,7 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Intentionally unused — we never inspect screen content.
+        // Never inspect screen content.
     }
 
     override fun onInterrupt() {
@@ -141,12 +205,9 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
                             triggerHapticIfEnabled()
                         }
                     }
-                    KeyEvent.ACTION_UP -> {
-                        bezelView?.setUpPressed(false)
-                    }
+                    KeyEvent.ACTION_UP -> bezelView?.setUpPressed(false)
                 }
             }
-
             KeyEvent.KEYCODE_VOLUME_DOWN -> {
                 when (event.action) {
                     KeyEvent.ACTION_DOWN -> {
@@ -155,16 +216,14 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
                             triggerHapticIfEnabled()
                         }
                     }
-                    KeyEvent.ACTION_UP -> {
-                        bezelView?.setDownPressed(false)
-                    }
+                    KeyEvent.ACTION_UP -> bezelView?.setDownPressed(false)
                 }
             }
         }
         return false
     }
 
-    // --- Bezel Press controls for UI ---
+    // --- Bezel Press controls ---
     fun setBezelPreviewMode(enabled: Boolean) {
         bezelView?.setPreviewMode(enabled)
     }
@@ -179,7 +238,7 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
         triggerHapticIfEnabled()
     }
 
-    // --- Dynamic Island controls for UI ---
+    // --- Dynamic Island controls ---
     fun setIslandPreviewMode(enabled: Boolean) {
         islandView?.setPreviewMode(enabled)
     }
@@ -189,16 +248,26 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
     }
 
     fun triggerDemoMusic() {
+        val sampleLyrics = listOf(
+            LyricLine(0L, "Waiting in a car, waiting for a ride in the dark"),
+            LyricLine(4000L, "The night city grows, look and see her eyes, they glow")
+        )
         IslandEventBus.postTransient(
             IslandActivity.Media(
                 id = "demo_music",
                 title = "Midnight City",
-                artist = "M83 • Nuvra Önizleme",
+                artist = "M83 • Hurry Up, We're Dreaming",
                 art = null,
                 isPlaying = true,
-                accentColor = Color.parseColor("#3B82F6")
+                durationMs = 243_000L,
+                positionMs = 42_000L,
+                positionUpdatedAtMs = SystemClock.uptimeMillis(),
+                glowPrimaryColor = Color.parseColor("#EC4899"),
+                glowSecondaryColor = Color.parseColor("#3B82F6"),
+                lyrics = sampleLyrics,
+                accentColor = Color.parseColor("#EC4899")
             ),
-            durationMs = 5500L
+            durationMs = 6500L
         )
     }
 
@@ -350,14 +419,12 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
             }
 
             DynamicIslandOverlayView.WindowMode.CLOSING -> {
-                // Immediately pass 100% of touches through while the shrink animation finishes!
                 params.x = xPx
                 params.y = yPx
                 params.flags = baseFlags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
             }
 
             DynamicIslandOverlayView.WindowMode.IDLE_HOLE -> {
-                // Tiny invisible tap zone strictly over the front camera punch-hole only
                 params.x = xPx
                 params.y = yPx
                 params.width = (36f * density).toInt()
@@ -366,16 +433,16 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
             }
 
             DynamicIslandOverlayView.WindowMode.COMPACT -> {
-                // Strictly matches the compact pill's own dimensions
+                // Extra 20dp horizontal room strictly for the curved side stack peek arcs ( )
                 params.x = xPx
                 params.y = yPx
-                params.width = ((islandConfig.pillWidthDp + 8f) * density).toInt()
+                params.width = ((islandConfig.pillWidthDp + 24f) * density).toInt()
                 params.height = ((islandConfig.pillHeightDp + 6f) * density).toInt()
                 params.flags = baseFlags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
             }
 
             DynamicIslandOverlayView.WindowMode.ALERT -> {
-                val alertW = maxOf(islandConfig.pillWidthDp, 296f) + 8f
+                val alertW = maxOf(islandConfig.pillWidthDp, 296f) + 12f
                 params.x = xPx
                 params.y = yPx
                 params.width = (alertW * density).toInt()
@@ -384,11 +451,12 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
             }
 
             DynamicIslandOverlayView.WindowMode.EXPANDED -> {
-                val expW = minOf(screenW - (16f * density).toInt(), (348f * density).toInt())
+                // Spacious height for album glow + synced lyrics + seekbar + shuffle/prev/play/next/repeat
+                val expW = minOf(screenW - (16f * density).toInt(), (352f * density).toInt())
                 params.x = xPx
                 params.y = yPx
                 params.width = expW
-                params.height = (154f * density).toInt()
+                params.height = (224f * density).toInt()
                 params.flags = baseFlags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
             }
         }
@@ -427,12 +495,8 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
 
     private fun detachOverlays() {
         val wm = windowManager ?: return
-        bezelView?.let {
-            try { wm.removeViewImmediate(it) } catch (_: Exception) {}
-        }
-        islandView?.let {
-            try { wm.removeViewImmediate(it) } catch (_: Exception) {}
-        }
+        bezelView?.let { try { wm.removeViewImmediate(it) } catch (_: Exception) {} }
+        islandView?.let { try { wm.removeViewImmediate(it) } catch (_: Exception) {} }
         bezelView = null
         bezelParams = null
         islandView = null
@@ -474,6 +538,10 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
             instanceRef = null
         }
         IslandEventBus.removeListener(this)
+        try {
+            cameraManager?.unregisterTorchCallback(torchCallback)
+        } catch (_: Exception) {
+        }
         try {
             BezelPrefs.prefs(this).unregisterOnSharedPreferenceChangeListener(prefsListener)
         } catch (_: Exception) {
