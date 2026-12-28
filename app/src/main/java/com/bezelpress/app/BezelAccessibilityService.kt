@@ -137,7 +137,7 @@ class BezelAccessibilityService : AccessibilityService() {
             setPortrait(resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT)
         }
 
-        val stripWidthPx = (44f * resources.displayMetrics.density).toInt()
+        val stripWidthPx = (52f * resources.displayMetrics.density).toInt()
         val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or

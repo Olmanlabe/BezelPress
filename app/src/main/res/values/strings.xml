@@ -31,8 +31,9 @@
     <string name="mode_single">Tek Parça</string>
 
     <string name="label_y_pos">Dikey Konum</string>
+    <string name="label_up_y_pos">Ses + Konumu</string>
+    <string name="label_down_y_pos">Ses - Konumu</string>
     <string name="label_length">Tuş Uzunluğu</string>
-    <string name="label_gap">Tuş Aralığı</string>
     <string name="label_depth">Çıkıntı Derinliği</string>
     <string name="label_spread">Esneme Yumuşaklığı</string>
 

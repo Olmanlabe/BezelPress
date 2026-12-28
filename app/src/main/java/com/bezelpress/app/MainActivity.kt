@@ -35,19 +35,21 @@ class MainActivity : AppCompatActivity() {
     private lateinit var toggleEdge: MaterialButtonToggleGroup
     private lateinit var toggleMode: MaterialButtonToggleGroup
 
-    private lateinit var sliderYPos: Slider
+    private lateinit var labelUpYPos: TextView
+    private lateinit var downYContainer: LinearLayout
+
+    private lateinit var sliderUpYPos: Slider
+    private lateinit var sliderDownYPos: Slider
     private lateinit var sliderLength: Slider
-    private lateinit var sliderGap: Slider
     private lateinit var sliderDepth: Slider
     private lateinit var sliderSpread: Slider
 
-    private lateinit var valYPos: TextView
+    private lateinit var valUpYPos: TextView
+    private lateinit var valDownYPos: TextView
     private lateinit var valLength: TextView
-    private lateinit var valGap: TextView
     private lateinit var valDepth: TextView
     private lateinit var valSpread: TextView
 
-    private lateinit var gapContainer: LinearLayout
     private lateinit var switchHaptic: MaterialSwitch
     private lateinit var btnReset: MaterialButton
 
@@ -97,25 +99,27 @@ class MainActivity : AppCompatActivity() {
         toggleEdge = findViewById(R.id.toggleEdge)
         toggleMode = findViewById(R.id.toggleMode)
 
-        sliderYPos = findViewById(R.id.sliderYPos)
+        labelUpYPos = findViewById(R.id.labelUpYPos)
+        downYContainer = findViewById(R.id.downYContainer)
+
+        sliderUpYPos = findViewById(R.id.sliderUpYPos)
+        sliderDownYPos = findViewById(R.id.sliderDownYPos)
         sliderLength = findViewById(R.id.sliderLength)
-        sliderGap = findViewById(R.id.sliderGap)
         sliderDepth = findViewById(R.id.sliderDepth)
         sliderSpread = findViewById(R.id.sliderSpread)
 
-        valYPos = findViewById(R.id.valYPos)
+        valUpYPos = findViewById(R.id.valUpYPos)
+        valDownYPos = findViewById(R.id.valDownYPos)
         valLength = findViewById(R.id.valLength)
-        valGap = findViewById(R.id.valGap)
         valDepth = findViewById(R.id.valDepth)
         valSpread = findViewById(R.id.valSpread)
 
-        gapContainer = findViewById(R.id.gapContainer)
         switchHaptic = findViewById(R.id.switchHaptic)
         btnReset = findViewById(R.id.btnReset)
     }
 
     private fun setupLocalPreviewOverlay() {
-        val stripWidthPx = (44f * resources.displayMetrics.density).toInt()
+        val stripWidthPx = (48f * resources.displayMetrics.density).toInt()
         localPreviewOverlay = BezelOverlayView(this).apply {
             isClickable = false
             isFocusable = false
@@ -161,19 +165,29 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun updateModeVisibility(isSplit: Boolean) {
+        if (isSplit) {
+            labelUpYPos.setText(R.string.label_up_y_pos)
+            downYContainer.visibility = View.VISIBLE
+        } else {
+            labelUpYPos.setText(R.string.label_y_pos)
+            downYContainer.visibility = View.GONE
+        }
+    }
+
     private fun applyConfigToUi(c: BezelConfig) {
         isUpdatingUi = true
         toggleEdge.check(if (c.isRightEdge) R.id.btnEdgeRight else R.id.btnEdgeLeft)
         toggleMode.check(if (c.isSplitButtons) R.id.btnModeSplit else R.id.btnModeSingle)
 
-        sliderYPos.value = c.yPercent
+        sliderUpYPos.value = c.upYPercent
+        sliderDownYPos.value = c.downYPercent
         sliderLength.value = c.buttonLengthDp
-        sliderGap.value = c.buttonGapDp
         sliderDepth.value = c.depthDp
         sliderSpread.value = c.spreadDp
 
         switchHaptic.isChecked = c.hapticEnabled
-        gapContainer.visibility = if (c.isSplitButtons) View.VISIBLE else View.GONE
+        updateModeVisibility(c.isSplitButtons)
 
         updateValueLabels(c)
         localPreviewOverlay.updateConfig(c)
@@ -182,9 +196,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateValueLabels(c: BezelConfig) {
-        valYPos.text = "${c.yPercent.roundToInt()}%"
+        valUpYPos.text = String.format("%.1f%%", c.upYPercent)
+        valDownYPos.text = String.format("%.1f%%", c.downYPercent)
         valLength.text = "${c.buttonLengthDp.roundToInt()} dp"
-        valGap.text = "${c.buttonGapDp.roundToInt()} dp"
         valDepth.text = "${c.depthDp.roundToInt()} dp"
         valSpread.text = "${c.spreadDp.roundToInt()} dp"
     }
@@ -193,7 +207,7 @@ class MainActivity : AppCompatActivity() {
         config = updated
         BezelPrefs.save(this, updated)
         updateValueLabels(updated)
-        gapContainer.visibility = if (updated.isSplitButtons) View.VISIBLE else View.GONE
+        updateModeVisibility(updated.isSplitButtons)
         localPreviewOverlay.updateConfig(updated)
         updateLocalOverlayGravity()
     }
@@ -258,19 +272,19 @@ class MainActivity : AppCompatActivity() {
             saveAndApply(config.copy(isSplitButtons = checkedId == R.id.btnModeSplit))
         }
 
-        sliderYPos.addOnChangeListener { _, value, fromUser ->
+        sliderUpYPos.addOnChangeListener { _, value, fromUser ->
             if (!fromUser) return@addOnChangeListener
-            saveAndApply(config.copy(yPercent = value))
+            saveAndApply(config.copy(upYPercent = value))
+        }
+
+        sliderDownYPos.addOnChangeListener { _, value, fromUser ->
+            if (!fromUser) return@addOnChangeListener
+            saveAndApply(config.copy(downYPercent = value))
         }
 
         sliderLength.addOnChangeListener { _, value, fromUser ->
             if (!fromUser) return@addOnChangeListener
             saveAndApply(config.copy(buttonLengthDp = value))
-        }
-
-        sliderGap.addOnChangeListener { _, value, fromUser ->
-            if (!fromUser) return@addOnChangeListener
-            saveAndApply(config.copy(buttonGapDp = value))
         }
 
         sliderDepth.addOnChangeListener { _, value, fromUser ->

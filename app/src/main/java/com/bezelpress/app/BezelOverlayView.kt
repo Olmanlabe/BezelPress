@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.os.SystemClock
 import android.view.Choreographer
 import android.view.View
 import kotlin.math.abs
@@ -17,14 +18,20 @@ import kotlin.math.sqrt
  */
 class BezelOverlayView(context: Context) : View(context) {
 
+    companion object {
+        // Ensures even ultra-quick tap-and-release clicks reach full visible peak before returning.
+        private const val MIN_VISIBLE_HOLD_MS = 145L
+        private const val SAFETY_AUTO_RELEASE_MS = 3500L
+    }
+
     private class SpringState {
         var value: Float = 0f
         var velocity: Float = 0f
         var target: Float = 0f
 
         fun step(dt: Float): Boolean {
-            // Snappier spring when pressing in, silky smooth elastic return when releasing
-            val stiffness = if (target > 0.5f) 680f else 420f
+            // Snappy spring when pressing in, silky smooth elastic return when releasing
+            val stiffness = if (target > 0.5f) 680f else 400f
             val dampingRatio = if (target > 0.5f) 0.78f else 0.86f
             val damping = 2f * dampingRatio * sqrt(stiffness)
 
@@ -60,9 +67,16 @@ class BezelOverlayView(context: Context) : View(context) {
     // Subtle rim highlight shown ONLY during calibration preview so the black bulge
     // remains clearly visible against the dark calibration screen.
     private val previewRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(170, 59, 130, 246)
+        color = Color.argb(180, 59, 130, 246)
         style = Paint.Style.STROKE
         strokeWidth = dpToPx(1.5f)
+    }
+
+    private val previewLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(230, 245, 245, 247)
+        textSize = dpToPx(11f)
+        textAlign = Paint.Align.CENTER
+        isFakeBoldText = true
     }
 
     private val path = Path()
@@ -75,8 +89,38 @@ class BezelOverlayView(context: Context) : View(context) {
     private var isLoopRunning = false
     private var lastFrameNanos = 0L
 
-    private val autoReleaseUpRunnable = Runnable { setUpPressed(false) }
-    private val autoReleaseDownRunnable = Runnable { setDownPressed(false) }
+    private var upPressStartMs = 0L
+    private var downPressStartMs = 0L
+
+    private val delayedReleaseUpRunnable = Runnable {
+        if (!previewMode) {
+            upSpring.target = 0f
+            startLoopIfNeeded()
+        }
+    }
+
+    private val delayedReleaseDownRunnable = Runnable {
+        if (!previewMode) {
+            downSpring.target = 0f
+            startLoopIfNeeded()
+        }
+    }
+
+    private val safetyReleaseUpRunnable = Runnable {
+        removeCallbacks(delayedReleaseUpRunnable)
+        if (!previewMode) {
+            upSpring.target = 0f
+            startLoopIfNeeded()
+        }
+    }
+
+    private val safetyReleaseDownRunnable = Runnable {
+        removeCallbacks(delayedReleaseDownRunnable)
+        if (!previewMode) {
+            downSpring.target = 0f
+            startLoopIfNeeded()
+        }
+    }
 
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
@@ -118,6 +162,10 @@ class BezelOverlayView(context: Context) : View(context) {
     fun setPreviewMode(enabled: Boolean) {
         if (previewMode == enabled) return
         previewMode = enabled
+        removeCallbacks(delayedReleaseUpRunnable)
+        removeCallbacks(delayedReleaseDownRunnable)
+        removeCallbacks(safetyReleaseUpRunnable)
+        removeCallbacks(safetyReleaseDownRunnable)
         upSpring.target = if (enabled) 1f else 0f
         downSpring.target = if (enabled) 1f else 0f
         startLoopIfNeeded()
@@ -125,42 +173,67 @@ class BezelOverlayView(context: Context) : View(context) {
 
     fun setUpPressed(pressed: Boolean) {
         if (previewMode) return
-        removeCallbacks(autoReleaseUpRunnable)
-        upSpring.target = if (pressed) 1f else 0f
         if (pressed) {
-            // Safety timeout in case ACTION_UP is ever dropped by the OS
-            postDelayed(autoReleaseUpRunnable, 3500L)
+            removeCallbacks(delayedReleaseUpRunnable)
+            removeCallbacks(safetyReleaseUpRunnable)
+            upPressStartMs = SystemClock.uptimeMillis()
+            upSpring.target = 1f
+            postDelayed(safetyReleaseUpRunnable, SAFETY_AUTO_RELEASE_MS)
+            startLoopIfNeeded()
+        } else {
+            removeCallbacks(safetyReleaseUpRunnable)
+            val elapsed = SystemClock.uptimeMillis() - upPressStartMs
+            val remaining = MIN_VISIBLE_HOLD_MS - elapsed
+            if (remaining > 0L) {
+                removeCallbacks(delayedReleaseUpRunnable)
+                postDelayed(delayedReleaseUpRunnable, remaining)
+            } else {
+                upSpring.target = 0f
+                startLoopIfNeeded()
+            }
         }
-        startLoopIfNeeded()
     }
 
     fun setDownPressed(pressed: Boolean) {
         if (previewMode) return
-        removeCallbacks(autoReleaseDownRunnable)
-        downSpring.target = if (pressed) 1f else 0f
         if (pressed) {
-            postDelayed(autoReleaseDownRunnable, 3500L)
+            removeCallbacks(delayedReleaseDownRunnable)
+            removeCallbacks(safetyReleaseDownRunnable)
+            downPressStartMs = SystemClock.uptimeMillis()
+            downSpring.target = 1f
+            postDelayed(safetyReleaseDownRunnable, SAFETY_AUTO_RELEASE_MS)
+            startLoopIfNeeded()
+        } else {
+            removeCallbacks(safetyReleaseDownRunnable)
+            val elapsed = SystemClock.uptimeMillis() - downPressStartMs
+            val remaining = MIN_VISIBLE_HOLD_MS - elapsed
+            if (remaining > 0L) {
+                removeCallbacks(delayedReleaseDownRunnable)
+                postDelayed(delayedReleaseDownRunnable, remaining)
+            } else {
+                downSpring.target = 0f
+                startLoopIfNeeded()
+            }
         }
-        startLoopIfNeeded()
     }
 
     fun pulseUp() {
         if (previewMode) return
         setUpPressed(true)
-        removeCallbacks(autoReleaseUpRunnable)
-        postDelayed(autoReleaseUpRunnable, 220L)
+        setUpPressed(false)
     }
 
     fun pulseDown() {
         if (previewMode) return
         setDownPressed(true)
-        removeCallbacks(autoReleaseDownRunnable)
-        postDelayed(autoReleaseDownRunnable, 220L)
+        setDownPressed(false)
     }
 
     fun releaseAllImmediately() {
-        removeCallbacks(autoReleaseUpRunnable)
-        removeCallbacks(autoReleaseDownRunnable)
+        removeCallbacks(delayedReleaseUpRunnable)
+        removeCallbacks(delayedReleaseDownRunnable)
+        removeCallbacks(safetyReleaseUpRunnable)
+        removeCallbacks(safetyReleaseDownRunnable)
         if (!previewMode) {
             upSpring.target = 0f
             downSpring.target = 0f
@@ -178,8 +251,10 @@ class BezelOverlayView(context: Context) : View(context) {
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
-        removeCallbacks(autoReleaseUpRunnable)
-        removeCallbacks(autoReleaseDownRunnable)
+        removeCallbacks(delayedReleaseUpRunnable)
+        removeCallbacks(delayedReleaseDownRunnable)
+        removeCallbacks(safetyReleaseUpRunnable)
+        removeCallbacks(safetyReleaseDownRunnable)
         if (isLoopRunning) {
             Choreographer.getInstance().removeFrameCallback(frameCallback)
             isLoopRunning = false
@@ -194,52 +269,50 @@ class BezelOverlayView(context: Context) : View(context) {
         val h = height.toFloat()
         if (h <= 0f) return
 
-        val centerY = h * (config.yPercent / 100f)
         val lengthPx = dpToPx(config.buttonLengthDp)
-        val gapPx = dpToPx(config.buttonGapDp)
         val maxDepthPx = dpToPx(config.depthDp)
         val spreadPx = dpToPx(config.spreadDp)
 
         if (config.isSplitButtons) {
-            val halfGap = gapPx / 2f
-            val halfLen = lengthPx / 2f
-
-            // Upper button (Volume Up)
+            // Independent Volume Up position
             val upProgress = upSpring.value
             if (upProgress > 0.002f) {
-                val upCenterY = centerY - halfGap - halfLen
+                val upCenterY = h * (config.upYPercent / 100f)
                 drawBulge(
                     canvas = canvas,
                     centerY = upCenterY,
                     lengthPx = lengthPx,
                     depthPx = maxDepthPx * upProgress,
-                    spreadPx = spreadPx
+                    spreadPx = spreadPx,
+                    previewLabel = if (previewMode) "+" else null
                 )
             }
 
-            // Lower button (Volume Down)
+            // Independent Volume Down position
             val downProgress = downSpring.value
             if (downProgress > 0.002f) {
-                val downCenterY = centerY + halfGap + halfLen
+                val downCenterY = h * (config.downYPercent / 100f)
                 drawBulge(
                     canvas = canvas,
                     centerY = downCenterY,
                     lengthPx = lengthPx,
                     depthPx = maxDepthPx * downProgress,
-                    spreadPx = spreadPx
+                    spreadPx = spreadPx,
+                    previewLabel = if (previewMode) "−" else null
                 )
             }
         } else {
-            // Unified single-rocker bulge
+            // Unified single-rocker bulge centered at upYPercent
             val combinedProgress = max(upSpring.value, downSpring.value)
             if (combinedProgress > 0.002f) {
-                val totalLengthPx = lengthPx * 2f + gapPx
+                val centerY = h * (config.upYPercent / 100f)
                 drawBulge(
                     canvas = canvas,
                     centerY = centerY,
-                    lengthPx = totalLengthPx,
+                    lengthPx = lengthPx * 2f,
                     depthPx = maxDepthPx * combinedProgress,
-                    spreadPx = spreadPx
+                    spreadPx = spreadPx,
+                    previewLabel = null
                 )
             }
         }
@@ -250,7 +323,8 @@ class BezelOverlayView(context: Context) : View(context) {
         centerY: Float,
         lengthPx: Float,
         depthPx: Float,
-        spreadPx: Float
+        spreadPx: Float,
+        previewLabel: String?
     ) {
         if (depthPx <= 0.1f) return
 
@@ -308,6 +382,12 @@ class BezelOverlayView(context: Context) : View(context) {
                 edgeX, yEnd
             )
             canvas.drawPath(rimPath, previewRimPaint)
+
+            if (previewLabel != null && depthPx >= dpToPx(6f)) {
+                val labelX = edgeX + dir * (depthPx + dpToPx(8f))
+                val textY = centerY - (previewLabelPaint.descent() + previewLabelPaint.ascent()) / 2f
+                canvas.drawText(previewLabel, labelX, textY, previewLabelPaint)
+            }
         }
     }
 
