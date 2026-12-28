@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Pure AMOLED Black + Vibrant One UI Blue Dark Theme -->
+    <color name="bg_primary">#000000</color>
+    <color name="bg_card">#0E0E12</color>
+    <color name="bg_card_elevated">#17171E</color>
+    <color name="stroke_subtle">#22222C</color>
+    <color name="text_primary">#F8FAFC</color>
+    <color name="text_secondary">#94A3B8</color>
+    <color name="accent">#3B82F6</color>
+    <color name="accent_soft">#223B82F6</color>
+    <color name="accent_text">#60A5FA</color>
+    <color name="status_active">#22C55E</color>
+    <color name="status_active_bg">#2222C55E</color>
+    <color name="status_inactive">#F59E0B</color>
+    <color name="status_inactive_bg">#22F59E0B</color>
+    <color name="ic_launcher_background">#000000</color>
+</resources>

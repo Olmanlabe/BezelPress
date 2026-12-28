@@ -4,20 +4,28 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Subtle phone frame silhouette -->
+    <!-- Outer soft blue ambient halo -->
     <path
-        android:fillColor="#16161D"
-        android:pathData="M34,20 L74,20 C79.5,20 84,24.5 84,30 L84,78 C84,83.5 79.5,88 74,88 L34,88 C28.5,88 24,83.5 24,78 L24,30 C24,24.5 28.5,20 34,20 Z" />
-    <!-- Glowing inner screen -->
+        android:fillColor="#1A3B82F6"
+        android:pathData="M54,18 C73.88,18 90,34.12 90,54 C90,73.88 73.88,90 54,90 C34.12,90 18,73.88 18,54 C18,34.12 34.12,18 54,18 Z" />
+    <!-- Sleek phone silhouette -->
     <path
-        android:fillColor="#3B82F6"
-        android:pathData="M36,24 L72,24 C76.4,24 80,27.6 80,32 L80,76 C80,80.4 76.4,84 72,84 L36,84 C31.6,84 28,80.4 28,76 L28,32 C28,27.6 31.6,24 36,24 Z" />
-    <!-- The iconic black bezel bulge pressing inward from the right edge -->
+        android:fillColor="#0F172A"
+        android:pathData="M36,22 L72,22 C77.52,22 82,26.48 82,32 L82,76 C82,81.52 77.52,86 72,86 L36,86 C30.48,86 26,81.52 26,76 L26,32 C26,26.48 30.48,22 36,22 Z" />
+    <!-- Vibrant One UI blue inner display -->
+    <path
+        android:fillColor="#2563EB"
+        android:pathData="M37,25 L71,25 C75.42,25 79,28.58 79,33 L79,75 C79,79.42 75.42,83 71,83 L37,83 C32.58,83 29,79.42 29,75 L29,33 C29,28.58 32.58,25 37,25 Z" />
+    <!-- Top Dynamic Island pill -->
     <path
         android:fillColor="#000000"
-        android:pathData="M80,34 C80,41 68,42 68,49 L68,59 C68,66 80,67 80,74 Z" />
-    <!-- Tiny physical volume button indicator outside right edge -->
+        android:pathData="M43,29 L65,29 C67.76,29 70,31.24 70,34 C70,36.76 67.76,39 65,39 L43,39 C40.24,39 38,36.76 38,34 C38,31.24 40.24,29 43,29 Z" />
+    <!-- Subtle glowing blue dot inside Dynamic Island -->
     <path
-        android:fillColor="#F5F5F7"
-        android:pathData="M85.5,45 L87,45 C87.8,45 88.5,45.7 88.5,46.5 L88.5,61.5 C88.5,62.3 87.8,63 87,63 L85.5,63 Z" />
+        android:fillColor="#60A5FA"
+        android:pathData="M44.5,32.2 C45.5,32.2 46.3,33 46.3,34 C46.3,35 45.5,35.8 44.5,35.8 C43.5,35.8 42.7,35 42.7,34 C42.7,33 43.5,32.2 44.5,32.2 Z" />
+    <!-- Right-edge Bezel Press black bulge -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M79,43 C79,48.5 70,49.5 70,54.5 L70,61.5 C70,66.5 79,67.5 79,73 Z" />
 </vector>

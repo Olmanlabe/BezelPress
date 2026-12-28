@@ -1,311 +1,247 @@
 package com.bezelpress.app
 
-import android.content.Intent
-import android.graphics.drawable.GradientDrawable
-import android.net.Uri
+import android.graphics.Color
 import android.os.Bundle
-import android.provider.Settings
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
-import com.google.android.material.button.MaterialButton
-import com.google.android.material.button.MaterialButtonToggleGroup
-import com.google.android.material.materialswitch.MaterialSwitch
-import com.google.android.material.slider.Slider
-import kotlin.math.roundToInt
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.fragment.app.Fragment
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : AppCompatActivity(), IslandEventBus.Listener {
 
     private lateinit var rootContainer: FrameLayout
-    private lateinit var statusDot: View
-    private lateinit var statusTitle: TextView
-    private lateinit var statusDesc: TextView
-    private lateinit var restrictedTipContainer: LinearLayout
-    private lateinit var btnOpenAccessibility: MaterialButton
-    private lateinit var btnAppInfo: MaterialButton
-
-    private lateinit var switchPreview: MaterialSwitch
-    private lateinit var btnTestUp: MaterialButton
-    private lateinit var btnTestDown: MaterialButton
-
-    private lateinit var toggleEdge: MaterialButtonToggleGroup
-    private lateinit var toggleMode: MaterialButtonToggleGroup
-
-    private lateinit var labelUpYPos: TextView
-    private lateinit var downYContainer: LinearLayout
-
-    private lateinit var sliderUpYPos: Slider
-    private lateinit var sliderDownYPos: Slider
-    private lateinit var sliderLength: Slider
-    private lateinit var sliderDepth: Slider
-    private lateinit var sliderSpread: Slider
-
-    private lateinit var valUpYPos: TextView
-    private lateinit var valDownYPos: TextView
-    private lateinit var valLength: TextView
-    private lateinit var valDepth: TextView
-    private lateinit var valSpread: TextView
-
-    private lateinit var switchHaptic: MaterialSwitch
-    private lateinit var btnReset: MaterialButton
-
-    // Fallback in-app preview overlay when the AccessibilityService isn't enabled yet
-    private lateinit var localPreviewOverlay: BezelOverlayView
-
-    private var config: BezelConfig = BezelConfig()
-    private var isUpdatingUi = false
+    private lateinit var localBezelOverlay: BezelOverlayView
+    private lateinit var localIslandOverlay: DynamicIslandOverlayView
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        applySavedThemeMode()
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        bindViews()
-        setupLocalPreviewOverlay()
-        config = BezelPrefs.load(this)
-        applyConfigToUi(config)
-        setupListeners()
+        rootContainer = findViewById(R.id.rootContainer)
+        setupLocalFallbackOverlays()
+
+        if (savedInstanceState == null) {
+            supportFragmentManager.beginTransaction()
+                .replace(R.id.fragmentContainer, HomeFragment())
+                .commit()
+        }
     }
 
     override fun onResume() {
         super.onResume()
-        updateServiceStatusUi()
-        syncPreviewState(switchPreview.isChecked)
+        refreshLocalOverlaysVisibility()
+        IslandEventBus.addListener(this)
     }
 
     override fun onPause() {
         super.onPause()
-        // Never leave calibration preview stuck on screen when leaving the app
-        BezelAccessibilityService.instance?.setPreviewMode(false)
-        localPreviewOverlay.setPreviewMode(false)
+        IslandEventBus.removeListener(this)
+        // Always release calibration previews when leaving the app
+        BezelAccessibilityService.instance?.setBezelPreviewMode(false)
+        BezelAccessibilityService.instance?.setIslandPreviewMode(false)
+        localBezelOverlay.setPreviewMode(false)
+        localIslandOverlay.setPreviewMode(false)
     }
 
-    private fun bindViews() {
-        rootContainer = findViewById(R.id.rootContainer)
-        statusDot = findViewById(R.id.statusDot)
-        statusTitle = findViewById(R.id.statusTitle)
-        statusDesc = findViewById(R.id.statusDesc)
-        restrictedTipContainer = findViewById(R.id.restrictedTipContainer)
-        btnOpenAccessibility = findViewById(R.id.btnOpenAccessibility)
-        btnAppInfo = findViewById(R.id.btnAppInfo)
-
-        switchPreview = findViewById(R.id.switchPreview)
-        btnTestUp = findViewById(R.id.btnTestUp)
-        btnTestDown = findViewById(R.id.btnTestDown)
-
-        toggleEdge = findViewById(R.id.toggleEdge)
-        toggleMode = findViewById(R.id.toggleMode)
-
-        labelUpYPos = findViewById(R.id.labelUpYPos)
-        downYContainer = findViewById(R.id.downYContainer)
-
-        sliderUpYPos = findViewById(R.id.sliderUpYPos)
-        sliderDownYPos = findViewById(R.id.sliderDownYPos)
-        sliderLength = findViewById(R.id.sliderLength)
-        sliderDepth = findViewById(R.id.sliderDepth)
-        sliderSpread = findViewById(R.id.sliderSpread)
-
-        valUpYPos = findViewById(R.id.valUpYPos)
-        valDownYPos = findViewById(R.id.valDownYPos)
-        valLength = findViewById(R.id.valLength)
-        valDepth = findViewById(R.id.valDepth)
-        valSpread = findViewById(R.id.valSpread)
-
-        switchHaptic = findViewById(R.id.switchHaptic)
-        btnReset = findViewById(R.id.btnReset)
+    override fun onActivitiesChanged(
+        activities: List<IslandActivity>,
+        transientAlert: IslandActivity?
+    ) {
+        if (!BezelAccessibilityService.isRunning()) {
+            localIslandOverlay.updateActivities(activities, transientAlert)
+        }
     }
 
-    private fun setupLocalPreviewOverlay() {
-        val stripWidthPx = (48f * resources.displayMetrics.density).toInt()
-        localPreviewOverlay = BezelOverlayView(this).apply {
+    private fun applySavedThemeMode() {
+        val mode = when (BezelPrefs.loadThemeMode(this)) {
+            BezelPrefs.THEME_LIGHT -> AppCompatDelegate.MODE_NIGHT_NO
+            BezelPrefs.THEME_SYSTEM -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
+            else -> AppCompatDelegate.MODE_NIGHT_YES
+        }
+        if (AppCompatDelegate.getDefaultNightMode() != mode) {
+            AppCompatDelegate.setDefaultNightMode(mode)
+        }
+    }
+
+    fun setThemeMode(themePref: Int) {
+        BezelPrefs.saveThemeMode(this, themePref)
+        applySavedThemeMode()
+    }
+
+    fun navigateTo(fragment: Fragment) {
+        supportFragmentManager.beginTransaction()
+            .setCustomAnimations(
+                R.anim.slide_in_right,
+                R.anim.slide_out_left,
+                R.anim.slide_in_left,
+                R.anim.slide_out_right
+            )
+            .replace(R.id.fragmentContainer, fragment)
+            .addToBackStack(null)
+            .commit()
+    }
+
+    private fun setupLocalFallbackOverlays() {
+        val density = resources.displayMetrics.density
+        val bezelConfig = BezelPrefs.load(this)
+        localBezelOverlay = BezelOverlayView(this).apply {
             isClickable = false
             isFocusable = false
+            updateConfig(bezelConfig)
         }
-        val params = FrameLayout.LayoutParams(
-            stripWidthPx,
+        val bezelParams = FrameLayout.LayoutParams(
+            (52f * density).toInt(),
             FrameLayout.LayoutParams.MATCH_PARENT,
-            if (config.isRightEdge) Gravity.END else Gravity.START
+            if (bezelConfig.isRightEdge) Gravity.END else Gravity.START
         )
-        rootContainer.addView(localPreviewOverlay, params)
+        rootContainer.addView(localBezelOverlay, bezelParams)
+
+        val islandConfig = BezelPrefs.loadIsland(this)
+        localIslandOverlay = DynamicIslandOverlayView(this).apply {
+            updateConfig(islandConfig)
+        }
+        val islandParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            (200f * density).toInt(),
+            Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        )
+        rootContainer.addView(localIslandOverlay, islandParams)
     }
 
-    private fun updateLocalOverlayGravity() {
-        val params = localPreviewOverlay.layoutParams as FrameLayout.LayoutParams
-        params.gravity = if (config.isRightEdge) Gravity.END else Gravity.START
-        localPreviewOverlay.layoutParams = params
-    }
-
-    private fun updateServiceStatusUi() {
+    fun refreshLocalOverlaysVisibility() {
         val active = BezelAccessibilityService.isRunning()
-        val dotDrawable = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(
-                ContextCompat.getColor(
-                    this@MainActivity,
-                    if (active) R.color.status_active else R.color.status_inactive
+        if (active) {
+            localBezelOverlay.visibility = View.GONE
+            localBezelOverlay.setPreviewMode(false)
+            localIslandOverlay.visibility = View.GONE
+            localIslandOverlay.setPreviewMode(false)
+        } else {
+            localBezelOverlay.visibility = View.VISIBLE
+            localIslandOverlay.visibility = View.VISIBLE
+        }
+    }
+
+    // --- Bezel Press bridge ---
+    fun onBezelConfigChanged(config: BezelConfig) {
+        localBezelOverlay.updateConfig(config)
+        val params = localBezelOverlay.layoutParams as FrameLayout.LayoutParams
+        params.gravity = if (config.isRightEdge) Gravity.END else Gravity.START
+        localBezelOverlay.layoutParams = params
+    }
+
+    fun setBezelPreview(enabled: Boolean) {
+        val svc = BezelAccessibilityService.instance
+        if (svc != null) {
+            localBezelOverlay.setPreviewMode(false)
+            svc.setBezelPreviewMode(enabled)
+        } else {
+            localBezelOverlay.setPreviewMode(enabled)
+        }
+    }
+
+    fun pulseBezelUp() {
+        val svc = BezelAccessibilityService.instance
+        if (svc != null) svc.pulseUp() else localBezelOverlay.pulseUp()
+    }
+
+    fun pulseBezelDown() {
+        val svc = BezelAccessibilityService.instance
+        if (svc != null) svc.pulseDown() else localBezelOverlay.pulseDown()
+    }
+
+    // --- Dynamic Island bridge ---
+    fun onIslandConfigChanged(config: IslandConfig) {
+        localIslandOverlay.updateConfig(config)
+    }
+
+    fun setIslandPreview(enabled: Boolean) {
+        val svc = BezelAccessibilityService.instance
+        if (svc != null) {
+            localIslandOverlay.setPreviewMode(false)
+            svc.setIslandPreviewMode(enabled)
+        } else {
+            localIslandOverlay.setPreviewMode(enabled)
+        }
+    }
+
+    fun triggerIslandDemoMusic() {
+        val svc = BezelAccessibilityService.instance
+        if (svc != null) {
+            svc.triggerDemoMusic()
+        } else {
+            IslandEventBus.upsertPersistent(
+                IslandActivity.Media(
+                    id = "demo_music",
+                    title = "Midnight City",
+                    artist = "M83 • Nuvra Önizleme",
+                    art = null,
+                    isPlaying = true,
+                    accentColor = Color.parseColor("#3B82F6")
                 )
             )
         }
-        statusDot.background = dotDrawable
+    }
 
-        if (active) {
-            statusTitle.setText(R.string.status_active)
-            statusDesc.setText(R.string.status_active_desc)
-            restrictedTipContainer.visibility = View.GONE
-            localPreviewOverlay.visibility = View.GONE
-            localPreviewOverlay.setPreviewMode(false)
+    fun triggerIslandDemoNotif() {
+        val svc = BezelAccessibilityService.instance
+        if (svc != null) {
+            svc.triggerDemoNotification()
         } else {
-            statusTitle.setText(R.string.status_inactive)
-            statusDesc.setText(R.string.status_inactive_desc)
-            restrictedTipContainer.visibility = View.VISIBLE
-            localPreviewOverlay.visibility = View.VISIBLE
+            IslandEventBus.postTransient(
+                IslandActivity.Alert(
+                    id = "demo_alert",
+                    appName = "Mesajlar",
+                    title = "Nuvra Bildirim",
+                    message = "One UI 9.5 tarzı yumuşak yaylı bildirim adası!",
+                    icon = null,
+                    accentColor = Color.parseColor("#2563EB")
+                ),
+                durationMs = 4200L
+            )
         }
     }
 
-    private fun updateModeVisibility(isSplit: Boolean) {
-        if (isSplit) {
-            labelUpYPos.setText(R.string.label_up_y_pos)
-            downYContainer.visibility = View.VISIBLE
+    fun triggerIslandDemoCharge() {
+        val svc = BezelAccessibilityService.instance
+        if (svc != null) {
+            svc.triggerDemoCharging()
         } else {
-            labelUpYPos.setText(R.string.label_y_pos)
-            downYContainer.visibility = View.GONE
+            IslandEventBus.postTransient(
+                IslandActivity.Charging(batteryPct = 88, isFast = true),
+                durationMs = 3600L
+            )
         }
     }
 
-    private fun applyConfigToUi(c: BezelConfig) {
-        isUpdatingUi = true
-        toggleEdge.check(if (c.isRightEdge) R.id.btnEdgeRight else R.id.btnEdgeLeft)
-        toggleMode.check(if (c.isSplitButtons) R.id.btnModeSplit else R.id.btnModeSingle)
-
-        sliderUpYPos.value = c.upYPercent
-        sliderDownYPos.value = c.downYPercent
-        sliderLength.value = c.buttonLengthDp
-        sliderDepth.value = c.depthDp
-        sliderSpread.value = c.spreadDp
-
-        switchHaptic.isChecked = c.hapticEnabled
-        updateModeVisibility(c.isSplitButtons)
-
-        updateValueLabels(c)
-        localPreviewOverlay.updateConfig(c)
-        updateLocalOverlayGravity()
-        isUpdatingUi = false
-    }
-
-    private fun updateValueLabels(c: BezelConfig) {
-        valUpYPos.text = String.format("%.1f%%", c.upYPercent)
-        valDownYPos.text = String.format("%.1f%%", c.downYPercent)
-        valLength.text = "${c.buttonLengthDp.roundToInt()} dp"
-        valDepth.text = "${c.depthDp.roundToInt()} dp"
-        valSpread.text = "${c.spreadDp.roundToInt()} dp"
-    }
-
-    private fun saveAndApply(updated: BezelConfig) {
-        config = updated
-        BezelPrefs.save(this, updated)
-        updateValueLabels(updated)
-        updateModeVisibility(updated.isSplitButtons)
-        localPreviewOverlay.updateConfig(updated)
-        updateLocalOverlayGravity()
-    }
-
-    private fun syncPreviewState(enabled: Boolean) {
-        val service = BezelAccessibilityService.instance
-        if (service != null) {
-            localPreviewOverlay.setPreviewMode(false)
-            service.setPreviewMode(enabled)
+    fun expandIslandNow() {
+        val svc = BezelAccessibilityService.instance
+        if (svc != null) {
+            svc.expandIsland()
         } else {
-            localPreviewOverlay.setPreviewMode(enabled)
+            localIslandOverlay.expandNow()
         }
     }
 
-    private fun setupListeners() {
-        btnOpenAccessibility.setOnClickListener {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        }
-
-        btnAppInfo.setOnClickListener {
-            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                data = Uri.fromParts("package", packageName, null)
+    companion object {
+        fun animateStaggeredEntrance(container: ViewGroup) {
+            val interp = DecelerateInterpolator(1.6f)
+            for (i in 0 until container.childCount) {
+                val child = container.getChildAt(i)
+                child.alpha = 0f
+                child.translationY = 26f
+                child.animate()
+                    .alpha(1f)
+                    .translationY(0f)
+                    .setDuration(300L)
+                    .setStartDelay(i * 40L)
+                    .setInterpolator(interp)
+                    .start()
             }
-            startActivity(intent)
-        }
-
-        switchPreview.setOnCheckedChangeListener { _, isChecked ->
-            syncPreviewState(isChecked)
-        }
-
-        btnTestUp.setOnClickListener {
-            if (switchPreview.isChecked) {
-                switchPreview.isChecked = false
-            }
-            val service = BezelAccessibilityService.instance
-            if (service != null) {
-                service.pulseUp()
-            } else {
-                localPreviewOverlay.pulseUp()
-            }
-        }
-
-        btnTestDown.setOnClickListener {
-            if (switchPreview.isChecked) {
-                switchPreview.isChecked = false
-            }
-            val service = BezelAccessibilityService.instance
-            if (service != null) {
-                service.pulseDown()
-            } else {
-                localPreviewOverlay.pulseDown()
-            }
-        }
-
-        toggleEdge.addOnButtonCheckedListener { _, checkedId, isChecked ->
-            if (isUpdatingUi || !isChecked) return@addOnButtonCheckedListener
-            saveAndApply(config.copy(isRightEdge = checkedId == R.id.btnEdgeRight))
-        }
-
-        toggleMode.addOnButtonCheckedListener { _, checkedId, isChecked ->
-            if (isUpdatingUi || !isChecked) return@addOnButtonCheckedListener
-            saveAndApply(config.copy(isSplitButtons = checkedId == R.id.btnModeSplit))
-        }
-
-        sliderUpYPos.addOnChangeListener { _, value, fromUser ->
-            if (!fromUser) return@addOnChangeListener
-            saveAndApply(config.copy(upYPercent = value))
-        }
-
-        sliderDownYPos.addOnChangeListener { _, value, fromUser ->
-            if (!fromUser) return@addOnChangeListener
-            saveAndApply(config.copy(downYPercent = value))
-        }
-
-        sliderLength.addOnChangeListener { _, value, fromUser ->
-            if (!fromUser) return@addOnChangeListener
-            saveAndApply(config.copy(buttonLengthDp = value))
-        }
-
-        sliderDepth.addOnChangeListener { _, value, fromUser ->
-            if (!fromUser) return@addOnChangeListener
-            saveAndApply(config.copy(depthDp = value))
-        }
-
-        sliderSpread.addOnChangeListener { _, value, fromUser ->
-            if (!fromUser) return@addOnChangeListener
-            saveAndApply(config.copy(spreadDp = value))
-        }
-
-        switchHaptic.setOnCheckedChangeListener { _, isChecked ->
-            if (isUpdatingUi) return@setOnCheckedChangeListener
-            saveAndApply(config.copy(hapticEnabled = isChecked))
-        }
-
-        btnReset.setOnClickListener {
-            val defaults = BezelPrefs.reset(this)
-            config = defaults
-            applyConfigToUi(defaults)
         }
     }
 }

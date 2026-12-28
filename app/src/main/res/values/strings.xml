@@ -1,45 +1,94 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">BezelPress</string>
-    <string name="service_label">BezelPress Tuş Animasyonu</string>
-    <string name="service_description">Ses açma ve kısma tuşlarına basıldığında ekran kenarında iOS tarzı çerçeve esneme animasyonu gösterir. Ekran içeriğini okumaz ve veri toplamaz.</string>
+    <string name="app_name">Nuvra</string>
+    <string name="app_tagline">Akıcı kenar ve kamera adası etkileşimleri</string>
+    <string name="service_label">Nuvra Arayüz Servisi</string>
+    <string name="service_description">Ses tuşları için çerçeve esneme animasyonu ve ön kamera etrafında canlı bildirim adası (Dynamic Island) gösterir. Ekran içeriğini okumaz ve veri toplamaz.</string>
+    <string name="notification_service_label">Nuvra Canlı Ada Bildirimleri</string>
 
-    <string name="subtitle">iOS 18 tarzı çerçeve basma animasyonu</string>
-    <string name="status_active">Servis Aktif</string>
-    <string name="status_active_desc">Ses tuşlarına bastığında kenar animasyonu tüm uygulamalarda çalışır.</string>
-    <string name="status_inactive">Servis Kapalı</string>
-    <string name="status_inactive_desc">Çalışması için Erişilebilirlik ayarlarından BezelPress servisini açman gerekiyor.</string>
-    <string name="btn_open_accessibility">Erişilebilirlik Ayarlarını Aç</string>
-    <string name="btn_app_info">Uygulama Bilgileri (Kısıtlı Ayarlar)</string>
+    <!-- Status & Permissions -->
+    <string name="status_active">Sistem Servisi Aktif</string>
+    <string name="status_active_desc">Nuvra arka planda hazır. Özellikleri aşağıdan ayrı ayrı yönetebilirsin.</string>
+    <string name="status_inactive">Erişilebilirlik Gerekli</string>
+    <string name="status_inactive_desc">Bezel Press ve Dynamic Island katmanlarının tüm uygulamalarda çalışması için Nuvra servisini aktif et.</string>
+    <string name="btn_open_accessibility">Servisi Aktif Et</string>
+    <string name="btn_app_info">Kısıtlı Ayarlar (Android 13+)</string>
 
     <string name="restricted_tip_title">Android 13+ Kurulum İpucu</string>
-    <string name="restricted_tip_body">Erişilebilirlik anahtarı gri/kilitli görünüyorsa:\n1. Aşağıdaki \"Uygulama Bilgileri\" butonuna dokun.\n2. Sağ üstteki ⋮ menüsünden \"Kısıtlı ayarlara izin ver\" seçeneğine bas.\n3. Geri dönüp Erişilebilirlik servisini aktif et.</string>
+    <string name="restricted_tip_body">Anahtar gri/kilitli görünüyorsa:\n1. \"Kısıtlı Ayarlar\" butonuna dokun.\n2. Sağ üst ⋮ menüden \"Kısıtlı ayarlara izin ver\" de.\n3. Geri dönüp Nuvra servisini aç.</string>
 
+    <!-- Home Feature Cards -->
+    <string name="section_modules">Özellikler</string>
+    <string name="feature_bezel_title">Bezel Press</string>
+    <string name="feature_bezel_desc">Ses tuşlarına basıldığında ekran kenarından içeri esneyen iOS 18 çerçeve efekti.</string>
+    <string name="feature_island_title">Dynamic Island</string>
+    <string name="feature_island_desc">One UI 9.5 tarzı kamera deliği etrafında akıcı, yaylı canlı bildirim ve müzik adası.</string>
+    <string name="configure_hint">Ayarlar ve kalibrasyon →</string>
+
+    <!-- Theme -->
+    <string name="theme_title">Görünüm</string>
+    <string name="theme_amoled">AMOLED Siyah</string>
+    <string name="theme_light">Aydınlık</string>
+    <string name="theme_system">Sistem</string>
+
+    <!-- Bezel Press Screen -->
+    <string name="bezel_enable_label">Bezel Press Aktif</string>
+    <string name="bezel_enable_desc">Ses tuşlarına basıldığında siyah çerçeve çıkıntısını göster</string>
     <string name="section_preview">Önizleme &amp; Test</string>
     <string name="live_preview_label">Kalibrasyon Önizlemesi</string>
     <string name="live_preview_desc">Ayar yaparken siyah çıkıntıyı kenarda sabit göster</string>
     <string name="btn_test_up">Ses + Test</string>
     <string name="btn_test_down">Ses - Test</string>
-
     <string name="section_calibration">Tuş Kalibrasyonu</string>
     <string name="edge_label">Tuş Konumu (Kenar)</string>
     <string name="edge_left">Sol Kenar</string>
     <string name="edge_right">Sağ Kenar</string>
-
     <string name="mode_label">Tuş Stili</string>
     <string name="mode_split">Ayrı (+ / -)</string>
     <string name="mode_single">Tek Parça</string>
-
     <string name="label_y_pos">Dikey Konum</string>
     <string name="label_up_y_pos">Ses + Konumu</string>
     <string name="label_down_y_pos">Ses - Konumu</string>
     <string name="label_length">Tuş Uzunluğu</string>
     <string name="label_depth">Çıkıntı Derinliği</string>
     <string name="label_spread">Esneme Yumuşaklığı</string>
-
     <string name="haptic_label">Hafif Titreşim</string>
     <string name="haptic_desc">Tuşa basıldığında ince dokunsal geri bildirim ver</string>
-
     <string name="btn_reset">Varsayılana Sıfırla</string>
-    <string name="note_power_button">Not: Android sistem güvenliği gereği güç (Power) tuşu üçüncü parti uygulamalara iletilmez; animasyon ses açma/kısma tuşlarında çalışır.</string>
+    <string name="note_power_button">Not: Android güvenliği gereği güç (Power) tuşu üçüncü parti uygulamalara iletilmez; animasyon ses tuşlarında çalışır.</string>
+
+    <!-- Dynamic Island Screen -->
+    <string name="island_enable_label">Dynamic Island Aktif</string>
+    <string name="island_enable_desc">Kamera deliği etrafında canlı medya, bildirim ve şarj adası göster</string>
+    <string name="notif_perm_granted">Bildirim Erişimi Açık</string>
+    <string name="notif_perm_granted_desc">Spotify, YouTube Music, WhatsApp ve zamanlayıcılar otomatik olarak adada görünür.</string>
+    <string name="notif_perm_needed">Bildirim Erişimi Gerekli</string>
+    <string name="notif_perm_needed_desc">Müzik çalar, zamanlayıcı ve gelen mesajların adada görünmesi için bildirim erişimini aç.</string>
+    <string name="btn_open_notif_access">Bildirim Erişimini Aç</string>
+
+    <string name="island_preview_label">Kamera Hizalama Önizlemesi</string>
+    <string name="island_preview_desc">Adanın konumunu kamera deliğine tam oturtmak için sabit göster</string>
+    <string name="btn_test_music">Müzik</string>
+    <string name="btn_test_notif">Bildirim</string>
+    <string name="btn_test_charge">Şarj</string>
+    <string name="btn_test_expand">Genişlet</string>
+
+    <string name="section_island_position">Kamera Deliği Kalibrasyonu</string>
+    <string name="label_island_y">Üst Konum (Y)</string>
+    <string name="label_island_x">Yatay Kaydırma (X)</string>
+    <string name="label_island_width">Kapsül Genişliği</string>
+    <string name="label_island_height">Kapsül Yüksekliği</string>
+
+    <string name="section_island_motion">Animasyon &amp; İçerik</string>
+    <string name="label_island_feel">Yay Animasyon Hissi</string>
+    <string name="feel_silky">Yumuşak</string>
+    <string name="feel_balanced">Dengeli</string>
+    <string name="feel_snappy">Hızlı</string>
+    <string name="island_media_label">Müzik &amp; Medya</string>
+    <string name="island_media_desc">Çalan şarkı, albüm kapağı ve oynatma kontrolleri</string>
+    <string name="island_alerts_label">Anlık Bildirimler</string>
+    <string name="island_alerts_desc">Gelen mesajları adada şık bir kart olarak önizle</string>
+    <string name="island_charge_label">Şarj Animasyonu</string>
+    <string name="island_charge_desc">Şarja takıldığında pil yüzdesini adada göster</string>
+    <string name="island_hint_gesture">İpucu: Adaya dokunarak genişletebilir, birden fazla etkinlik varken yatay kaydırarak geçiş yapabilirsin.</string>
 </resources>

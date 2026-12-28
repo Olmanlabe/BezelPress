@@ -1,16 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="bg_primary">#0B0B0F</color>
-    <color name="bg_card">#16161D</color>
-    <color name="bg_card_elevated">#1E1E28</color>
-    <color name="stroke_subtle">#2A2A36</color>
-    <color name="text_primary">#F5F5F7</color>
-    <color name="text_secondary">#9E9EA8</color>
-    <color name="accent">#3B82F6</color>
-    <color name="accent_soft">#223B82F6</color>
-    <color name="status_active">#22C55E</color>
-    <color name="status_active_bg">#1F22C55E</color>
-    <color name="status_inactive">#F59E0B</color>
-    <color name="status_inactive_bg">#1FF59E0B</color>
+    <!-- Crisp White + One UI Blue Light Theme -->
+    <color name="bg_primary">#F8FAFC</color>
+    <color name="bg_card">#FFFFFF</color>
+    <color name="bg_card_elevated">#F1F5F9</color>
+    <color name="stroke_subtle">#E2E8F0</color>
+    <color name="text_primary">#0F172A</color>
+    <color name="text_secondary">#64748B</color>
+    <color name="accent">#2563EB</color>
+    <color name="accent_soft">#182563EB</color>
+    <color name="accent_text">#1D4ED8</color>
+    <color name="status_active">#16A34A</color>
+    <color name="status_active_bg">#1A16A34A</color>
+    <color name="status_inactive">#D97706</color>
+    <color name="status_inactive_bg">#1AD97706</color>
     <color name="ic_launcher_background">#000000</color>
 </resources>

@@ -7,7 +7,9 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.res.Configuration
+import android.graphics.Color
 import android.graphics.PixelFormat
+import android.os.BatteryManager
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -18,7 +20,7 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import java.lang.ref.WeakReference
 
-class BezelAccessibilityService : AccessibilityService() {
+class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listener {
 
     companion object {
         @Volatile
@@ -31,24 +33,53 @@ class BezelAccessibilityService : AccessibilityService() {
     }
 
     private var windowManager: WindowManager? = null
-    private var overlayView: BezelOverlayView? = null
-    private var layoutParams: WindowManager.LayoutParams? = null
-    private var config: BezelConfig = BezelConfig()
+
+    // Bezel Press overlay
+    private var bezelView: BezelOverlayView? = null
+    private var bezelParams: WindowManager.LayoutParams? = null
+    private var bezelConfig: BezelConfig = BezelConfig()
+
+    // Dynamic Island overlay
+    private var islandView: DynamicIslandOverlayView? = null
+    private var islandParams: WindowManager.LayoutParams? = null
+    private var islandConfig: IslandConfig = IslandConfig()
 
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
-        val updated = BezelPrefs.load(this)
-        val edgeChanged = updated.isRightEdge != config.isRightEdge
-        config = updated
-        overlayView?.updateConfig(config)
-        if (edgeChanged) {
-            updateOverlayGravity()
+        val updatedBezel = BezelPrefs.load(this)
+        val edgeChanged = updatedBezel.isRightEdge != bezelConfig.isRightEdge
+        bezelConfig = updatedBezel
+        bezelView?.updateConfig(bezelConfig)
+        if (!bezelConfig.enabled) {
+            bezelView?.releaseAllImmediately()
         }
+        if (edgeChanged) {
+            updateBezelGravity()
+        }
+
+        val updatedIsland = BezelPrefs.loadIsland(this)
+        islandConfig = updatedIsland
+        islandView?.updateConfig(islandConfig)
     }
 
-    private val screenOffReceiver = object : BroadcastReceiver() {
+    private val systemReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
-                overlayView?.releaseAllImmediately()
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    bezelView?.releaseAllImmediately()
+                    islandView?.collapse()
+                }
+                Intent.ACTION_POWER_CONNECTED -> {
+                    if (islandConfig.enabled && islandConfig.showCharging) {
+                        val pct = readBatteryPercent()
+                        IslandEventBus.postTransient(
+                            IslandActivity.Charging(
+                                batteryPct = pct,
+                                isFast = true
+                            ),
+                            durationMs = 3600L
+                        )
+                    }
+                }
             }
         }
     }
@@ -56,40 +87,59 @@ class BezelAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instanceRef = WeakReference(this)
-        config = BezelPrefs.load(this)
+        bezelConfig = BezelPrefs.load(this)
+        islandConfig = BezelPrefs.loadIsland(this)
+        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
         BezelPrefs.prefs(this).registerOnSharedPreferenceChangeListener(prefsListener)
-        registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_POWER_CONNECTED)
+        }
+        registerReceiver(systemReceiver, filter)
 
-        attachOverlay()
+        attachBezelOverlay()
+        attachIslandOverlay()
+        IslandEventBus.addListener(this)
+    }
+
+    override fun onActivitiesChanged(
+        activities: List<IslandActivity>,
+        transientAlert: IslandActivity?
+    ) {
+        islandView?.updateActivities(activities, transientAlert)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Intentionally unused — we do not inspect screen content.
+        // Intentionally unused — we never inspect screen content.
     }
 
     override fun onInterrupt() {
-        overlayView?.releaseAllImmediately()
+        bezelView?.releaseAllImmediately()
+        islandView?.collapse()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         val isPortrait = newConfig.orientation == Configuration.ORIENTATION_PORTRAIT
-        overlayView?.setPortrait(isPortrait)
+        bezelView?.setPortrait(isPortrait)
+        islandView?.setPortrait(isPortrait)
     }
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
+        if (!bezelConfig.enabled) return false
+
         when (event.keyCode) {
             KeyEvent.KEYCODE_VOLUME_UP -> {
                 when (event.action) {
                     KeyEvent.ACTION_DOWN -> {
                         if (event.repeatCount == 0) {
-                            overlayView?.setUpPressed(true)
+                            bezelView?.setUpPressed(true)
                             triggerHapticIfEnabled()
                         }
                     }
                     KeyEvent.ACTION_UP -> {
-                        overlayView?.setUpPressed(false)
+                        bezelView?.setUpPressed(false)
                     }
                 }
             }
@@ -98,42 +148,97 @@ class BezelAccessibilityService : AccessibilityService() {
                 when (event.action) {
                     KeyEvent.ACTION_DOWN -> {
                         if (event.repeatCount == 0) {
-                            overlayView?.setDownPressed(true)
+                            bezelView?.setDownPressed(true)
                             triggerHapticIfEnabled()
                         }
                     }
                     KeyEvent.ACTION_UP -> {
-                        overlayView?.setDownPressed(false)
+                        bezelView?.setDownPressed(false)
                     }
                 }
             }
         }
-        // Always return false so Android handles normal volume adjustment undisturbed.
         return false
     }
 
-    fun setPreviewMode(enabled: Boolean) {
-        overlayView?.setPreviewMode(enabled)
+    // --- Bezel Press controls for UI ---
+    fun setBezelPreviewMode(enabled: Boolean) {
+        bezelView?.setPreviewMode(enabled)
     }
 
     fun pulseUp() {
-        overlayView?.pulseUp()
+        bezelView?.pulseUp()
         triggerHapticIfEnabled()
     }
 
     fun pulseDown() {
-        overlayView?.pulseDown()
+        bezelView?.pulseDown()
         triggerHapticIfEnabled()
     }
 
-    private fun attachOverlay() {
-        if (overlayView != null) return
+    // --- Dynamic Island controls for UI ---
+    fun setIslandPreviewMode(enabled: Boolean) {
+        islandView?.setPreviewMode(enabled)
+    }
 
-        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        windowManager = wm
+    fun expandIsland() {
+        islandView?.expandNow()
+    }
+
+    fun triggerDemoMusic() {
+        IslandEventBus.upsertPersistent(
+            IslandActivity.Media(
+                id = "demo_music",
+                title = "Midnight City",
+                artist = "M83 • Nuvra Önizleme",
+                art = null,
+                isPlaying = true,
+                accentColor = Color.parseColor("#3B82F6")
+            )
+        )
+    }
+
+    fun triggerDemoNotification() {
+        IslandEventBus.postTransient(
+            IslandActivity.Alert(
+                id = "demo_alert",
+                appName = "Mesajlar",
+                title = "Nuvra Bildirim",
+                message = "One UI 9.5 tarzı yumuşak yaylı bildirim adası!",
+                icon = null,
+                accentColor = Color.parseColor("#2563EB")
+            ),
+            durationMs = 4200L
+        )
+    }
+
+    fun triggerDemoCharging() {
+        IslandEventBus.postTransient(
+            IslandActivity.Charging(
+                batteryPct = readBatteryPercent(),
+                isFast = true
+            ),
+            durationMs = 3600L
+        )
+    }
+
+    private fun readBatteryPercent(): Int {
+        return try {
+            val intent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+            if (level >= 0 && scale > 0) (level * 100) / scale else 85
+        } catch (_: Exception) {
+            85
+        }
+    }
+
+    private fun attachBezelOverlay() {
+        val wm = windowManager ?: return
+        if (bezelView != null) return
 
         val view = BezelOverlayView(this).apply {
-            updateConfig(config)
+            updateConfig(bezelConfig)
             setPortrait(resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT)
         }
 
@@ -151,36 +256,117 @@ class BezelAccessibilityService : AccessibilityService() {
             flags,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = if (config.isRightEdge) {
+            gravity = if (bezelConfig.isRightEdge) {
                 Gravity.END or Gravity.TOP
             } else {
                 Gravity.START or Gravity.TOP
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            }
+            applyCutoutMode(this)
         }
 
         try {
             wm.addView(view, params)
-            overlayView = view
-            layoutParams = params
+            bezelView = view
+            bezelParams = params
         } catch (_: Exception) {
-            overlayView = null
-            layoutParams = null
+            bezelView = null
+            bezelParams = null
         }
     }
 
-    private fun updateOverlayGravity() {
+    private fun attachIslandOverlay() {
         val wm = windowManager ?: return
-        val view = overlayView ?: return
-        val params = layoutParams ?: return
+        if (islandView != null) return
 
-        params.gravity = if (config.isRightEdge) {
+        val view = DynamicIslandOverlayView(this) { touchable, expanded ->
+            updateIslandWindowParams(touchable, expanded)
+        }.apply {
+            updateConfig(islandConfig)
+            setPortrait(resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT)
+        }
+
+        val baseFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+            WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            1,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            baseFlags,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            applyCutoutMode(this)
+        }
+
+        try {
+            wm.addView(view, params)
+            islandView = view
+            islandParams = params
+        } catch (_: Exception) {
+            islandView = null
+            islandParams = null
+        }
+    }
+
+    private fun updateIslandWindowParams(touchable: Boolean, expanded: Boolean) {
+        val wm = windowManager ?: return
+        val view = islandView ?: return
+        val params = islandParams ?: return
+        val density = resources.displayMetrics.density
+
+        val topExtraPx = (islandConfig.topMarginDp * density).toInt()
+        if (!touchable) {
+            params.width = WindowManager.LayoutParams.MATCH_PARENT
+            params.height = 1
+            params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+        } else if (expanded) {
+            params.width = WindowManager.LayoutParams.MATCH_PARENT
+            params.height = topExtraPx + (182f * density).toInt()
+            params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+        } else {
+            params.width = (324f * density).toInt()
+            params.height = topExtraPx + (84f * density).toInt()
+            params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+        }
+
+        try {
+            wm.updateViewLayout(view, params)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun applyCutoutMode(params: WindowManager.LayoutParams) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            params.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            params.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+    }
+
+    private fun updateBezelGravity() {
+        val wm = windowManager ?: return
+        val view = bezelView ?: return
+        val params = bezelParams ?: return
+
+        params.gravity = if (bezelConfig.isRightEdge) {
             Gravity.END or Gravity.TOP
         } else {
             Gravity.START or Gravity.TOP
@@ -191,21 +377,22 @@ class BezelAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun detachOverlay() {
-        val wm = windowManager
-        val view = overlayView
-        if (wm != null && view != null) {
-            try {
-                wm.removeViewImmediate(view)
-            } catch (_: Exception) {
-            }
+    private fun detachOverlays() {
+        val wm = windowManager ?: return
+        bezelView?.let {
+            try { wm.removeViewImmediate(it) } catch (_: Exception) {}
         }
-        overlayView = null
-        layoutParams = null
+        islandView?.let {
+            try { wm.removeViewImmediate(it) } catch (_: Exception) {}
+        }
+        bezelView = null
+        bezelParams = null
+        islandView = null
+        islandParams = null
     }
 
     private fun triggerHapticIfEnabled() {
-        if (!config.hapticEnabled) return
+        if (!bezelConfig.hapticEnabled) return
         try {
             val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
@@ -238,14 +425,15 @@ class BezelAccessibilityService : AccessibilityService() {
         if (instanceRef?.get() === this) {
             instanceRef = null
         }
+        IslandEventBus.removeListener(this)
         try {
             BezelPrefs.prefs(this).unregisterOnSharedPreferenceChangeListener(prefsListener)
         } catch (_: Exception) {
         }
         try {
-            unregisterReceiver(screenOffReceiver)
+            unregisterReceiver(systemReceiver)
         } catch (_: Exception) {
         }
-        detachOverlay()
+        detachOverlays()
     }
 }
