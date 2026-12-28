@@ -29,12 +29,15 @@ class IslandSettingsFragment : Fragment(R.layout.fragment_island_settings) {
     private lateinit var sliderIslandX: Slider
     private lateinit var sliderIslandWidth: Slider
     private lateinit var sliderIslandHeight: Slider
+    private lateinit var sliderIdleHoleSize: Slider
 
     private lateinit var valIslandY: TextView
     private lateinit var valIslandX: TextView
     private lateinit var valIslandWidth: TextView
     private lateinit var valIslandHeight: TextView
+    private lateinit var valIdleHoleSize: TextView
 
+    private lateinit var chipGroupIdleAction: com.google.android.material.chip.ChipGroup
     private lateinit var toggleFeel: MaterialButtonToggleGroup
     private lateinit var switchIslandMedia: MaterialSwitch
     private lateinit var switchIslandAlerts: MaterialSwitch
@@ -67,12 +70,15 @@ class IslandSettingsFragment : Fragment(R.layout.fragment_island_settings) {
         sliderIslandX = view.findViewById(R.id.sliderIslandX)
         sliderIslandWidth = view.findViewById(R.id.sliderIslandWidth)
         sliderIslandHeight = view.findViewById(R.id.sliderIslandHeight)
+        sliderIdleHoleSize = view.findViewById(R.id.sliderIdleHoleSize)
 
         valIslandY = view.findViewById(R.id.valIslandY)
         valIslandX = view.findViewById(R.id.valIslandX)
         valIslandWidth = view.findViewById(R.id.valIslandWidth)
         valIslandHeight = view.findViewById(R.id.valIslandHeight)
+        valIdleHoleSize = view.findViewById(R.id.valIdleHoleSize)
 
+        chipGroupIdleAction = view.findViewById(R.id.chipGroupIdleAction)
         toggleFeel = view.findViewById(R.id.toggleFeel)
         switchIslandMedia = view.findViewById(R.id.switchIslandMedia)
         switchIslandAlerts = view.findViewById(R.id.switchIslandAlerts)
@@ -151,6 +157,24 @@ class IslandSettingsFragment : Fragment(R.layout.fragment_island_settings) {
         sliderIslandHeight.addOnChangeListener { _, value, fromUser ->
             if (!fromUser) return@addOnChangeListener
             saveAndApply(config.copy(pillHeightDp = value))
+        }
+
+        sliderIdleHoleSize.addOnChangeListener { _, value, fromUser ->
+            if (!fromUser) return@addOnChangeListener
+            saveAndApply(config.copy(idleHoleSizeDp = value))
+        }
+
+        chipGroupIdleAction.setOnCheckedStateChangeListener { _, checkedIds ->
+            if (isUpdatingUi || checkedIds.isEmpty()) return@setOnCheckedStateChangeListener
+            val action = when (checkedIds.first()) {
+                R.id.chipActionFlashlight -> BezelPrefs.IDLE_ACTION_FLASHLIGHT
+                R.id.chipActionOpenApp -> BezelPrefs.IDLE_ACTION_OPEN_APP
+                R.id.chipActionScreenshot -> BezelPrefs.IDLE_ACTION_SCREENSHOT
+                R.id.chipActionLock -> BezelPrefs.IDLE_ACTION_LOCK_SCREEN
+                R.id.chipActionNotifs -> BezelPrefs.IDLE_ACTION_NOTIFICATIONS
+                else -> BezelPrefs.IDLE_ACTION_NONE
+            }
+            saveAndApply(config.copy(idleTapAction = action))
         }
 
         toggleFeel.addOnButtonCheckedListener { _, checkedId, isChecked ->
@@ -318,6 +342,17 @@ class IslandSettingsFragment : Fragment(R.layout.fragment_island_settings) {
         sliderIslandX.value = c.offsetXDp
         sliderIslandWidth.value = c.pillWidthDp
         sliderIslandHeight.value = c.pillHeightDp
+        sliderIdleHoleSize.value = c.idleHoleSizeDp
+
+        val actionChipId = when (c.idleTapAction) {
+            BezelPrefs.IDLE_ACTION_FLASHLIGHT -> R.id.chipActionFlashlight
+            BezelPrefs.IDLE_ACTION_OPEN_APP -> R.id.chipActionOpenApp
+            BezelPrefs.IDLE_ACTION_SCREENSHOT -> R.id.chipActionScreenshot
+            BezelPrefs.IDLE_ACTION_LOCK_SCREEN -> R.id.chipActionLock
+            BezelPrefs.IDLE_ACTION_NOTIFICATIONS -> R.id.chipActionNotifs
+            else -> R.id.chipActionNone
+        }
+        chipGroupIdleAction.check(actionChipId)
 
         val feelBtn = when (c.motionFeel) {
             0 -> R.id.btnFeelSilky
@@ -339,6 +374,7 @@ class IslandSettingsFragment : Fragment(R.layout.fragment_island_settings) {
         valIslandX.text = if (xInt > 0) "+$xInt dp" else "$xInt dp"
         valIslandWidth.text = "${c.pillWidthDp.roundToInt()} dp"
         valIslandHeight.text = "${c.pillHeightDp.roundToInt()} dp"
+        valIdleHoleSize.text = "${c.idleHoleSizeDp.roundToInt()} dp"
     }
 
     private fun saveAndApply(updated: IslandConfig) {

@@ -170,6 +170,57 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
         IslandEventBus.removePersistent("system_flashlight")
     }
 
+    private fun toggleFlashlight() {
+        val cm = cameraManager ?: return
+        try {
+            val activeId = activeTorchCameraId
+            if (activeId != null) {
+                cm.setTorchMode(activeId, false)
+            } else {
+                val rearFlashId = cm.cameraIdList.firstOrNull { id ->
+                    val chars = cm.getCameraCharacteristics(id)
+                    val hasFlash = chars.get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                    val facing = chars.get(android.hardware.camera2.CameraCharacteristics.LENS_FACING)
+                    hasFlash && facing == android.hardware.camera2.CameraCharacteristics.LENS_FACING_BACK
+                } ?: cm.cameraIdList.firstOrNull()
+                if (rearFlashId != null) {
+                    cm.setTorchMode(rearFlashId, true)
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun performEmptyCapsuleAction(action: Int) {
+        when (action) {
+            BezelPrefs.IDLE_ACTION_FLASHLIGHT -> toggleFlashlight()
+            BezelPrefs.IDLE_ACTION_OPEN_APP -> {
+                try {
+                    val intent = Intent(this, MainActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    }
+                    startActivity(intent)
+                } catch (_: Exception) {
+                }
+            }
+            BezelPrefs.IDLE_ACTION_SCREENSHOT -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    mainHandler.postDelayed({
+                        performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
+                    }, 220L)
+                }
+            }
+            BezelPrefs.IDLE_ACTION_LOCK_SCREEN -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+                }
+            }
+            BezelPrefs.IDLE_ACTION_NOTIFICATIONS -> {
+                performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+            }
+        }
+    }
+
     override fun onActivitiesChanged(
         activities: List<IslandActivity>,
         transientAlert: IslandActivity?
@@ -353,10 +404,14 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
 
         val view = DynamicIslandOverlayView(
             context = this,
-            useWindowPositioning = true
-        ) { winMode ->
-            updateIslandWindowParams(winMode)
-        }.apply {
+            useWindowPositioning = true,
+            onWindowModeChanged = { winMode ->
+                updateIslandWindowParams(winMode)
+            },
+            onEmptyCapsuleAction = { action ->
+                performEmptyCapsuleAction(action)
+            }
+        ).apply {
             updateConfig(islandConfig)
             setPortrait(resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT)
         }
@@ -425,15 +480,16 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
             }
 
             DynamicIslandOverlayView.WindowMode.IDLE_HOLE -> {
+                val holePx = (islandConfig.idleHoleSizeDp * density).toInt()
                 params.x = xPx
                 params.y = yPx
-                params.width = (36f * density).toInt()
-                params.height = (32f * density).toInt()
+                params.width = holePx
+                params.height = holePx
                 params.flags = baseFlags
             }
 
             DynamicIslandOverlayView.WindowMode.COMPACT -> {
-                // Extra 20dp horizontal room strictly for the curved side stack peek arcs ( )
+                // Extra 24dp horizontal room strictly for the curved side stack peek arcs ( )
                 params.x = xPx
                 params.y = yPx
                 params.width = ((islandConfig.pillWidthDp + 24f) * density).toInt()
@@ -451,12 +507,11 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
             }
 
             DynamicIslandOverlayView.WindowMode.EXPANDED -> {
-                // Spacious height for album glow + synced lyrics + seekbar + shuffle/prev/play/next/repeat
-                val expW = minOf(screenW - (16f * density).toInt(), (352f * density).toInt())
+                val expW = minOf(screenW - (16f * density).toInt(), (354f * density).toInt())
                 params.x = xPx
                 params.y = yPx
                 params.width = expW
-                params.height = (224f * density).toInt()
+                params.height = (210f * density).toInt()
                 params.flags = baseFlags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
             }
         }

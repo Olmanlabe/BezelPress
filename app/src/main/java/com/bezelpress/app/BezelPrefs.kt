@@ -22,6 +22,8 @@ data class IslandConfig(
     val pillWidthDp: Float = 176f,
     val pillHeightDp: Float = 34f,
     val motionFeel: Int = 1, // 0 = Silky, 1 = Balanced, 2 = Snappy
+    val idleHoleSizeDp: Float = 38f, // 20..72 dp adjustable invisible camera tap area
+    val idleTapAction: Int = 0, // 0=None, 1=Flashlight, 2=Open Nuvra, 3=Screenshot, 4=Lock Screen, 5=Notifications
     // Media extras
     val showMedia: Boolean = true,
     val showLyrics: Boolean = true,
@@ -54,6 +56,13 @@ object BezelPrefs {
     const val THEME_SYSTEM = 2
     private const val KEY_THEME_MODE = "theme_mode"
 
+    const val IDLE_ACTION_NONE = 0
+    const val IDLE_ACTION_FLASHLIGHT = 1
+    const val IDLE_ACTION_OPEN_APP = 2
+    const val IDLE_ACTION_SCREENSHOT = 3
+    const val IDLE_ACTION_LOCK_SCREEN = 4
+    const val IDLE_ACTION_NOTIFICATIONS = 5
+
     // Bezel Press keys
     private const val KEY_BEZEL_ENABLED = "bezel_enabled"
     private const val KEY_RIGHT_EDGE = "is_right_edge"
@@ -73,6 +82,8 @@ object BezelPrefs {
     private const val KEY_ISLAND_WIDTH = "island_pill_width_dp"
     private const val KEY_ISLAND_HEIGHT = "island_pill_height_dp"
     private const val KEY_ISLAND_MOTION = "island_motion_feel"
+    private const val KEY_ISLAND_HOLE_SIZE = "island_idle_hole_size_dp"
+    private const val KEY_ISLAND_IDLE_ACTION = "island_idle_tap_action"
     private const val KEY_ISLAND_MEDIA = "island_show_media"
     private const val KEY_ISLAND_LYRICS = "island_show_lyrics"
     private const val KEY_ISLAND_GLOW = "island_album_glow"
@@ -156,6 +167,8 @@ object BezelPrefs {
             pillWidthDp = p.getFloat(KEY_ISLAND_WIDTH, 176f).coerceIn(120f, 240f),
             pillHeightDp = p.getFloat(KEY_ISLAND_HEIGHT, 34f).coerceIn(26f, 44f),
             motionFeel = p.getInt(KEY_ISLAND_MOTION, 1).coerceIn(0, 2),
+            idleHoleSizeDp = p.getFloat(KEY_ISLAND_HOLE_SIZE, 38f).coerceIn(20f, 72f),
+            idleTapAction = p.getInt(KEY_ISLAND_IDLE_ACTION, IDLE_ACTION_NONE).coerceIn(0, 5),
             showMedia = p.getBoolean(KEY_ISLAND_MEDIA, true),
             showLyrics = p.getBoolean(KEY_ISLAND_LYRICS, true),
             albumGlow = p.getBoolean(KEY_ISLAND_GLOW, true),
@@ -186,6 +199,8 @@ object BezelPrefs {
             .putFloat(KEY_ISLAND_WIDTH, config.pillWidthDp.coerceIn(120f, 240f))
             .putFloat(KEY_ISLAND_HEIGHT, config.pillHeightDp.coerceIn(26f, 44f))
             .putInt(KEY_ISLAND_MOTION, config.motionFeel.coerceIn(0, 2))
+            .putFloat(KEY_ISLAND_HOLE_SIZE, config.idleHoleSizeDp.coerceIn(20f, 72f))
+            .putInt(KEY_ISLAND_IDLE_ACTION, config.idleTapAction.coerceIn(0, 5))
             .putBoolean(KEY_ISLAND_MEDIA, config.showMedia)
             .putBoolean(KEY_ISLAND_LYRICS, config.showLyrics)
             .putBoolean(KEY_ISLAND_GLOW, config.albumGlow)
