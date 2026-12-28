@@ -1,8 +1,10 @@
 package com.bezelpress.app
 
 import android.app.Notification
+import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -13,6 +15,8 @@ import android.media.session.MediaController
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -20,6 +24,58 @@ import android.service.notification.StatusBarNotification
 class IslandNotificationListener : NotificationListenerService() {
 
     companion object {
+        private const val PAUSED_MEDIA_AUTO_HIDE_MS = 12_000L
+
+        private val BLOCKED_SYSTEM_PACKAGES = setOf(
+            "android",
+            "com.android.systemui",
+            "com.android.settings",
+            "com.android.vending",
+            "com.android.shell",
+            "com.android.providers.downloads",
+            "com.android.providers.media",
+            "com.android.providers.telephony",
+            "com.android.nfc",
+            "com.android.bluetooth",
+            "com.android.phone",
+            "com.google.android.gms",
+            "com.google.android.gsf",
+            "com.google.android.packageinstaller",
+            "com.google.android.permissioncontroller",
+            "com.samsung.android.lool",
+            "com.samsung.android.app.aodservice",
+            "com.samsung.android.forest",
+            "com.samsung.android.mdx",
+            "com.samsung.android.rubin.app",
+            "com.samsung.android.smartswitchassistant",
+            "com.samsung.android.scs",
+            "com.samsung.android.sdm.config",
+            "com.samsung.android.fmm",
+            "com.samsung.android.samsungpass",
+            "com.samsung.android.da.daagent",
+            "com.samsung.android.game.gametools",
+            "com.samsung.android.game.gos",
+            "com.samsung.android.bixby.agent",
+            "com.samsung.android.bixby.wakeup",
+            "com.samsung.android.themestore",
+            "com.samsung.android.app.tips",
+            "com.sec.android.daemonapp",
+            "com.sec.android.app.launcher",
+            "com.sec.android.sdhms",
+            "com.sec.android.app.samsungapps",
+            "com.sec.android.soagent",
+            "com.wssyncmldm"
+        )
+
+        private val BLOCKED_SYSTEM_CATEGORIES = setOf(
+            Notification.CATEGORY_SYSTEM,
+            Notification.CATEGORY_SERVICE,
+            Notification.CATEGORY_STATUS,
+            Notification.CATEGORY_RECOMMENDATION,
+            Notification.CATEGORY_PROMO,
+            Notification.CATEGORY_ERROR
+        )
+
         fun isEnabled(context: Context): Boolean {
             val flat = Settings.Secure.getString(
                 context.contentResolver,
@@ -29,6 +85,9 @@ class IslandNotificationListener : NotificationListenerService() {
             return flat.split(":").any { it.equals(target, ignoreCase = true) }
         }
     }
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val pausedMediaRemovers = HashMap<String, Runnable>()
 
     override fun onListenerConnected() {
         super.onListenerConnected()
@@ -45,7 +104,14 @@ class IslandNotificationListener : NotificationListenerService() {
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         if (sbn == null) return
+        cancelPausedMediaTimer(sbn.key)
         IslandEventBus.removePersistent(sbn.key)
+    }
+
+    override fun onDestroy() {
+        pausedMediaRemovers.values.forEach { handler.removeCallbacks(it) }
+        pausedMediaRemovers.clear()
+        super.onDestroy()
     }
 
     private fun processNotification(sbn: StatusBarNotification, isInitialSync: Boolean) {
@@ -69,6 +135,7 @@ class IslandNotificationListener : NotificationListenerService() {
 
         if (token != null) {
             if (!cfg.showMedia) {
+                cancelPausedMediaTimer(sbn.key)
                 IslandEventBus.removePersistent(sbn.key)
                 return
             }
@@ -77,6 +144,11 @@ class IslandNotificationListener : NotificationListenerService() {
                 val meta = controller.metadata
                 val playback = controller.playbackState
                 val isPlaying = playback?.state == PlaybackState.STATE_PLAYING
+
+                // During initial sync, only surface actively playing media
+                if (isInitialSync && !isPlaying) {
+                    return
+                }
 
                 val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)
                     ?.takeIf { it.isNotBlank() }
@@ -107,42 +179,54 @@ class IslandNotificationListener : NotificationListenerService() {
                         contentIntent = notification.contentIntent
                     )
                 )
+
+                if (isPlaying) {
+                    cancelPausedMediaTimer(sbn.key)
+                } else {
+                    schedulePausedMediaHide(sbn.key)
+                }
             } catch (_: Exception) {
             }
             return
         }
 
         // 2. Ongoing live activities (Timers, Voice Recorder, Active Calls, Navigation)
-        val isLiveCategory = notification.category in setOf(
-            Notification.CATEGORY_CALL,
-            Notification.CATEGORY_ALARM,
-            Notification.CATEGORY_STOPWATCH,
-            Notification.CATEGORY_NAVIGATION,
-            Notification.CATEGORY_PROGRESS
-        ) || extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false)
+        // Skip system/daemon notifications here too
+        if (sbn.isOngoing) {
+            if (isSystemNotification(sbn, notification, allowClockAndCall = true)) return
+            val isLiveCategory = notification.category in setOf(
+                Notification.CATEGORY_CALL,
+                Notification.CATEGORY_ALARM,
+                Notification.CATEGORY_STOPWATCH,
+                Notification.CATEGORY_NAVIGATION
+            ) || extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false)
 
-        if (sbn.isOngoing && isLiveCategory) {
-            val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
-            val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
-            if (title.isNotEmpty() || text.isNotEmpty()) {
-                val accent = if (notification.color != 0) notification.color else Color.parseColor("#3B82F6")
-                IslandEventBus.upsertPersistent(
-                    IslandActivity.Ongoing(
-                        id = sbn.key,
-                        appName = getAppName(sbn.packageName),
-                        title = title.ifEmpty { getAppName(sbn.packageName) },
-                        subtitle = text,
-                        icon = extractLargeIcon(notification) ?: getAppIconBitmap(sbn.packageName),
-                        accentColor = accent,
-                        contentIntent = notification.contentIntent
+            if (isLiveCategory) {
+                val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+                val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+                if (title.isNotEmpty() || text.isNotEmpty()) {
+                    val accent = if (notification.color != 0) notification.color else Color.parseColor("#3B82F6")
+                    IslandEventBus.upsertPersistent(
+                        IslandActivity.Ongoing(
+                            id = sbn.key,
+                            appName = getAppName(sbn.packageName),
+                            title = title.ifEmpty { getAppName(sbn.packageName) },
+                            subtitle = text,
+                            icon = extractLargeIcon(notification) ?: getAppIconBitmap(sbn.packageName),
+                            accentColor = accent,
+                            contentIntent = notification.contentIntent
+                        )
                     )
-                )
+                }
             }
             return
         }
 
-        // 3. Transient incoming notifications (WhatsApp, Telegram, Instagram, SMS, etc.)
-        if (!isInitialSync && !sbn.isOngoing && cfg.showNotifications) {
+        // 3. Transient incoming user notifications (WhatsApp, Telegram, Instagram, SMS, etc.)
+        if (!isInitialSync && cfg.showNotifications) {
+            if (isSystemNotification(sbn, notification, allowClockAndCall = false)) return
+            if (isLowPriorityOrSilent(sbn)) return
+
             val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
             val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
             if (title.isEmpty() && text.isEmpty()) return
@@ -161,6 +245,64 @@ class IslandNotificationListener : NotificationListenerService() {
                 durationMs = 4200L
             )
         }
+    }
+
+    private fun isSystemNotification(
+        sbn: StatusBarNotification,
+        notification: Notification,
+        allowClockAndCall: Boolean
+    ): Boolean {
+        val pkg = sbn.packageName
+        if (pkg in BLOCKED_SYSTEM_PACKAGES) return true
+        if (pkg.startsWith("com.android.providers.")) return true
+        if (notification.category in BLOCKED_SYSTEM_CATEGORIES) return true
+
+        // Allow Samsung Messages, Clock, Phone, Voice Recorder, etc., but block hidden system daemons
+        if (allowClockAndCall && (pkg.contains("clock") || pkg.contains("dialer") || pkg.contains("incall") || pkg.contains("voicenote"))) {
+            return false
+        }
+
+        // If it's a pure preinstalled system app with no launcher icon (background system service), block it
+        return try {
+            val appInfo = packageManager.getApplicationInfo(pkg, 0)
+            val isSystemApp = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+            val isUpdatedSystem = (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+            if (isSystemApp && !isUpdatedSystem) {
+                val hasLauncherActivity = packageManager.getLaunchIntentForPackage(pkg) != null
+                !hasLauncherActivity
+            } else {
+                false
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isLowPriorityOrSilent(sbn: StatusBarNotification): Boolean {
+        return try {
+            val ranking = Ranking()
+            if (currentRanking?.getRanking(sbn.key, ranking) == true) {
+                ranking.importance <= NotificationManager.IMPORTANCE_LOW
+            } else {
+                false
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun schedulePausedMediaHide(key: String) {
+        cancelPausedMediaTimer(key)
+        val r = Runnable {
+            pausedMediaRemovers.remove(key)
+            IslandEventBus.removePersistent(key)
+        }
+        pausedMediaRemovers[key] = r
+        handler.postDelayed(r, PAUSED_MEDIA_AUTO_HIDE_MS)
+    }
+
+    private fun cancelPausedMediaTimer(key: String) {
+        pausedMediaRemovers.remove(key)?.let { handler.removeCallbacks(it) }
     }
 
     private fun extractLargeIcon(notification: Notification): Bitmap? {

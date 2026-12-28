@@ -186,7 +186,7 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
     }
 
     fun triggerDemoMusic() {
-        IslandEventBus.upsertPersistent(
+        IslandEventBus.postTransient(
             IslandActivity.Media(
                 id = "demo_music",
                 title = "Midnight City",
@@ -194,7 +194,8 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
                 art = null,
                 isPlaying = true,
                 accentColor = Color.parseColor("#3B82F6")
-            )
+            ),
+            durationMs = 5500L
         )
     }
 
@@ -278,24 +279,32 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
         val wm = windowManager ?: return
         if (islandView != null) return
 
-        val view = DynamicIslandOverlayView(this) { touchable, expanded ->
-            updateIslandWindowParams(touchable, expanded)
+        val view = DynamicIslandOverlayView(this) { winMode ->
+            updateIslandWindowParams(winMode)
         }.apply {
             updateConfig(islandConfig)
             setPortrait(resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT)
         }
 
-        val baseFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-            WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+        val density = resources.displayMetrics.density
+        val initialFlags = if (islandConfig.enabled) {
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+        } else {
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+        }
 
         val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            1,
+            if (islandConfig.enabled) (56f * density).toInt() else WindowManager.LayoutParams.MATCH_PARENT,
+            if (islandConfig.enabled) ((islandConfig.topMarginDp + 44f) * density).toInt() else 1,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            baseFlags,
+            initialFlags,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
@@ -312,37 +321,53 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
         }
     }
 
-    private fun updateIslandWindowParams(touchable: Boolean, expanded: Boolean) {
+    private fun updateIslandWindowParams(winMode: DynamicIslandOverlayView.WindowMode) {
         val wm = windowManager ?: return
         val view = islandView ?: return
         val params = islandParams ?: return
         val density = resources.displayMetrics.density
-
         val topExtraPx = (islandConfig.topMarginDp * density).toInt()
-        if (!touchable) {
-            params.width = WindowManager.LayoutParams.MATCH_PARENT
-            params.height = 1
-            params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
-        } else if (expanded) {
-            params.width = WindowManager.LayoutParams.MATCH_PARENT
-            params.height = topExtraPx + (182f * density).toInt()
-            params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
-        } else {
-            params.width = (324f * density).toInt()
-            params.height = topExtraPx + (84f * density).toInt()
-            params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+
+        when (winMode) {
+            DynamicIslandOverlayView.WindowMode.DISABLED -> {
+                params.width = WindowManager.LayoutParams.MATCH_PARENT
+                params.height = 1
+                params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+            }
+
+            DynamicIslandOverlayView.WindowMode.IDLE_HOLE -> {
+                // Tiny invisible tap zone right over the front camera punch-hole
+                params.width = (56f * density).toInt()
+                params.height = topExtraPx + (44f * density).toInt()
+                params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+            }
+
+            DynamicIslandOverlayView.WindowMode.COMPACT -> {
+                params.width = (324f * density).toInt()
+                params.height = topExtraPx + (84f * density).toInt()
+                params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+            }
+
+            DynamicIslandOverlayView.WindowMode.EXPANDED -> {
+                params.width = WindowManager.LayoutParams.MATCH_PARENT
+                params.height = topExtraPx + (186f * density).toInt()
+                params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+            }
         }
 
         try {

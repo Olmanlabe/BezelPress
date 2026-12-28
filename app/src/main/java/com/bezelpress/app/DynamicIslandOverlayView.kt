@@ -1,6 +1,8 @@
 package com.bezelpress.app
 
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -8,11 +10,15 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.os.BatteryManager
 import android.text.TextPaint
 import android.text.TextUtils
 import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.View
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.max
@@ -23,11 +29,21 @@ import kotlin.math.sqrt
 /**
  * Samsung One UI 9.5-inspired Dynamic Island centered around the front camera punch-hole,
  * powered by coupled damped spring physics (60/90/120Hz) for ultra-fluid elastic morphing.
+ *
+ * When idle, visually collapses completely inside the camera punch-hole (invisible),
+ * while keeping a tiny tap target on the camera hole so tapping it smoothly expands a quick-peek card.
  */
 class DynamicIslandOverlayView(
     context: Context,
-    private val onTouchableChanged: ((touchable: Boolean, expanded: Boolean) -> Unit)? = null
+    private val onWindowModeChanged: ((WindowMode) -> Unit)? = null
 ) : View(context) {
+
+    enum class WindowMode {
+        DISABLED,
+        IDLE_HOLE,
+        COMPACT,
+        EXPANDED
+    }
 
     enum class DisplayMode {
         HIDDEN,
@@ -85,10 +101,10 @@ class DynamicIslandOverlayView(
     private var currentIndex: Int = 0
     private var mode: DisplayMode = DisplayMode.HIDDEN
 
-    // Coupled spring channels
-    private val widthSpring = Spring(dpToPx(28f))
-    private val heightSpring = Spring(dpToPx(28f))
-    private val radiusSpring = Spring(dpToPx(14f))
+    // Coupled spring channels (originating from punch-hole size)
+    private val widthSpring = Spring(dpToPx(22f))
+    private val heightSpring = Spring(dpToPx(22f))
+    private val radiusSpring = Spring(dpToPx(11f))
     private val alphaSpring = UnitSpring(0f)
     private val expandSpring = UnitSpring(0f)
     private val pressScaleSpring = UnitSpring(1f)
@@ -97,16 +113,16 @@ class DynamicIslandOverlayView(
     private var wavePhase = 0f
     private var isLoopRunning = false
     private var lastFrameNanos = 0L
-    private var lastReportedTouchable = false
-    private var lastReportedExpanded = false
+    private var lastReportedWindowMode: WindowMode? = null
 
     // Touch tracking
     private var downX = 0f
     private var downY = 0f
-    private var downInPill = false
+    private var downInTarget = false
 
-    // Hit-test rectangles for interactive expanded controls
+    // Hit-test rectangles
     private val pillRect = RectF()
+    private val holeTapRect = RectF()
     private val prevBtnRect = RectF()
     private val playBtnRect = RectF()
     private val nextBtnRect = RectF()
@@ -114,6 +130,8 @@ class DynamicIslandOverlayView(
     private val closeBtnRect = RectF()
     private val clipPath = Path()
     private val artRect = RectF()
+
+    private val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
 
     // Paints
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -202,7 +220,12 @@ class DynamicIslandOverlayView(
             invalidate()
 
             if (!moving && mode == DisplayMode.HIDDEN && alphaSpring.value <= 0.01f) {
-                notifyTouchableState(touchable = false, expanded = false)
+                val targetWinMode = if (isPortrait && config.enabled) {
+                    WindowMode.IDLE_HOLE
+                } else {
+                    WindowMode.DISABLED
+                }
+                notifyWindowMode(targetWinMode)
                 isLoopRunning = false
                 lastFrameNanos = 0L
                 return
@@ -227,6 +250,7 @@ class DynamicIslandOverlayView(
         config = newConfig
         if (!config.enabled && !previewMode) {
             setMode(DisplayMode.HIDDEN)
+            notifyWindowMode(WindowMode.DISABLED)
         } else {
             refreshTargetMode()
         }
@@ -238,6 +262,7 @@ class DynamicIslandOverlayView(
             isPortrait = portrait
             if (!portrait) {
                 setMode(DisplayMode.HIDDEN)
+                notifyWindowMode(WindowMode.DISABLED)
             } else {
                 refreshTargetMode()
             }
@@ -262,8 +287,7 @@ class DynamicIslandOverlayView(
     }
 
     fun expandNow() {
-        if (!isPortrait) return
-        if (activeActivity() == null && !previewMode) return
+        if (!isPortrait || (!config.enabled && !previewMode)) return
         setMode(DisplayMode.EXPANDED)
         scheduleAutoCollapse()
     }
@@ -289,6 +313,9 @@ class DynamicIslandOverlayView(
     private fun refreshTargetMode(forceCollapse: Boolean = false) {
         if (!isPortrait || (!config.enabled && !previewMode)) {
             setMode(DisplayMode.HIDDEN)
+            if (!config.enabled || !isPortrait) {
+                notifyWindowMode(WindowMode.DISABLED)
+            }
             return
         }
 
@@ -296,6 +323,9 @@ class DynamicIslandOverlayView(
         if (active == null) {
             if (previewMode) {
                 setMode(DisplayMode.COMPACT)
+            } else if (mode == DisplayMode.EXPANDED && !forceCollapse) {
+                // Keep idle quick-peek card open until user dismisses or auto-collapse fires
+                setMode(DisplayMode.EXPANDED)
             } else {
                 setMode(DisplayMode.HIDDEN)
             }
@@ -321,11 +351,17 @@ class DynamicIslandOverlayView(
 
         when (newMode) {
             DisplayMode.HIDDEN -> {
-                widthSpring.target = dpToPx(26f)
-                heightSpring.target = dpToPx(26f)
-                radiusSpring.target = dpToPx(13f)
+                widthSpring.target = dpToPx(22f)
+                heightSpring.target = dpToPx(22f)
+                radiusSpring.target = dpToPx(11f)
                 alphaSpring.target = 0f
                 expandSpring.target = 0f
+                // If already settled/invisible, immediately switch window to tiny IDLE_HOLE or DISABLED
+                if (alphaSpring.value <= 0.02f) {
+                    notifyWindowMode(
+                        if (isPortrait && config.enabled) WindowMode.IDLE_HOLE else WindowMode.DISABLED
+                    )
+                }
             }
 
             DisplayMode.COMPACT -> {
@@ -334,7 +370,7 @@ class DynamicIslandOverlayView(
                 radiusSpring.target = pillH / 2f
                 alphaSpring.target = 1f
                 expandSpring.target = 0f
-                notifyTouchableState(touchable = true, expanded = false)
+                notifyWindowMode(WindowMode.COMPACT)
             }
 
             DisplayMode.ALERT -> {
@@ -343,17 +379,18 @@ class DynamicIslandOverlayView(
                 radiusSpring.target = dpToPx(32f)
                 alphaSpring.target = 1f
                 expandSpring.target = 0.45f
-                notifyTouchableState(touchable = true, expanded = false)
+                notifyWindowMode(WindowMode.COMPACT)
             }
 
             DisplayMode.EXPANDED -> {
-                val maxW = if (width > 0) min(width - dpToPx(24f), dpToPx(340f)) else dpToPx(332f)
+                val screenW = resources.displayMetrics.widthPixels.toFloat()
+                val maxW = min(screenW - dpToPx(24f), dpToPx(340f))
                 widthSpring.target = max(dpToPx(280f), maxW)
                 heightSpring.target = dpToPx(146f)
                 radiusSpring.target = dpToPx(34f)
                 alphaSpring.target = 1f
                 expandSpring.target = 1f
-                notifyTouchableState(touchable = true, expanded = true)
+                notifyWindowMode(WindowMode.EXPANDED)
             }
         }
         startLoopIfNeeded()
@@ -361,14 +398,13 @@ class DynamicIslandOverlayView(
 
     private fun scheduleAutoCollapse() {
         removeCallbacks(autoCollapseRunnable)
-        postDelayed(autoCollapseRunnable, 6500L)
+        postDelayed(autoCollapseRunnable, 5500L)
     }
 
-    private fun notifyTouchableState(touchable: Boolean, expanded: Boolean) {
-        if (touchable != lastReportedTouchable || expanded != lastReportedExpanded) {
-            lastReportedTouchable = touchable
-            lastReportedExpanded = expanded
-            onTouchableChanged?.invoke(touchable, expanded)
+    private fun notifyWindowMode(newWindowMode: WindowMode) {
+        if (newWindowMode != lastReportedWindowMode) {
+            lastReportedWindowMode = newWindowMode
+            onWindowModeChanged?.invoke(newWindowMode)
         }
     }
 
@@ -389,8 +425,16 @@ class DynamicIslandOverlayView(
         }
     }
 
+    private fun updateHoleTapRect() {
+        val cx = width / 2f + dpToPx(config.offsetXDp)
+        val topY = dpToPx(config.topMarginDp)
+        val halfW = dpToPx(24f)
+        val h = dpToPx(36f)
+        holeTapRect.set(cx - halfW, max(0f, topY - dpToPx(4f)), cx + halfW, topY + h)
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (mode == DisplayMode.HIDDEN || alphaSpring.value < 0.1f) return false
+        if (!isPortrait || (!config.enabled && !previewMode)) return false
 
         if (event.action == MotionEvent.ACTION_OUTSIDE) {
             if (mode == DisplayMode.EXPANDED) {
@@ -399,12 +443,43 @@ class DynamicIslandOverlayView(
             return false
         }
 
+        // Handle invisible punch-hole tap when idle!
+        if (mode == DisplayMode.HIDDEN) {
+            updateHoleTapRect()
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.x
+                    downY = event.y
+                    downInTarget = holeTapRect.contains(downX, downY)
+                    return downInTarget
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (downInTarget) {
+                        val dx = abs(event.x - downX)
+                        val dy = abs(event.y - downY)
+                        if (dx < dpToPx(18f) && dy < dpToPx(18f)) {
+                            // Spring straight out of the camera punch-hole!
+                            expandNow()
+                            return true
+                        }
+                    }
+                    downInTarget = false
+                    return false
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    downInTarget = false
+                    return false
+                }
+            }
+            return false
+        }
+
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downX = event.x
                 downY = event.y
-                downInPill = pillRect.contains(downX, downY)
-                if (downInPill) {
+                downInTarget = pillRect.contains(downX, downY)
+                if (downInTarget) {
                     pressScaleSpring.target = 0.95f
                     startLoopIfNeeded()
                     return true
@@ -416,12 +491,12 @@ class DynamicIslandOverlayView(
             }
 
             MotionEvent.ACTION_MOVE -> {
-                if (downInPill && persistentActivities.size > 1 && mode == DisplayMode.COMPACT) {
+                if (downInTarget && persistentActivities.size > 1 && mode == DisplayMode.COMPACT) {
                     val dx = (event.x - downX).coerceIn(-dpToPx(26f), dpToPx(26f))
                     swipeOffsetSpring.target = dx
                     startLoopIfNeeded()
                 }
-                return downInPill
+                return downInTarget
             }
 
             MotionEvent.ACTION_UP -> {
@@ -429,25 +504,24 @@ class DynamicIslandOverlayView(
                 swipeOffsetSpring.target = 0f
                 startLoopIfNeeded()
 
-                if (!downInPill) return false
+                if (!downInTarget) return false
                 val dx = event.x - downX
                 val dy = event.y - downY
 
-                // Horizontal swipe to cycle between multiple live activities (One UI 9.5 gesture)
+                // Horizontal swipe to cycle between multiple live activities
                 if (abs(dx) > dpToPx(28f) && abs(dx) > abs(dy) && persistentActivities.size > 1) {
                     currentIndex = if (dx < 0) {
                         (currentIndex + 1) % persistentActivities.size
                     } else {
                         (currentIndex - 1 + persistentActivities.size) % persistentActivities.size
                     }
-                    // Subtle pop pulse on switch
                     widthSpring.velocity += dpToPx(220f)
                     startLoopIfNeeded()
                     return true
                 }
 
                 // Swipe up to collapse expanded card or dismiss alert
-                if (dy < -dpToPx(26f) && abs(dy) > abs(dx)) {
+                if (dy < -dpToPx(24f) && abs(dy) > abs(dx)) {
                     if (mode == DisplayMode.EXPANDED) {
                         collapse()
                     } else if (transientActivity != null) {
@@ -467,7 +541,7 @@ class DynamicIslandOverlayView(
                 pressScaleSpring.target = 1f
                 swipeOffsetSpring.target = 0f
                 startLoopIfNeeded()
-                downInPill = false
+                downInTarget = false
                 return false
             }
         }
@@ -478,10 +552,8 @@ class DynamicIslandOverlayView(
         val active = activeActivity()
 
         if (mode == DisplayMode.COMPACT || mode == DisplayMode.ALERT) {
-            if (active != null || previewMode) {
-                setMode(DisplayMode.EXPANDED)
-                scheduleAutoCollapse()
-            }
+            setMode(DisplayMode.EXPANDED)
+            scheduleAutoCollapse()
             return
         }
 
@@ -518,19 +590,17 @@ class DynamicIslandOverlayView(
                     return
                 }
                 if (openBtnRect.contains(x, y)) {
-                    launchIntent(active)
+                    if (!launchIntent(active)) {
+                        openNuvraApp()
+                    }
                     collapse()
                     return
                 }
             }
 
-            // Tapping the header opens the associated app if available, otherwise collapses
             if (y < pillRect.top + dpToPx(82f)) {
-                if (!launchIntent(active)) {
-                    collapse()
-                } else {
-                    collapse()
-                }
+                launchIntent(active)
+                collapse()
             } else {
                 collapse()
             }
@@ -553,6 +623,27 @@ class DynamicIslandOverlayView(
         }
     }
 
+    private fun openNuvraApp() {
+        try {
+            val intent = Intent(context, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            context.startActivity(intent)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun readBatteryPct(): Int {
+        return try {
+            val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+            if (level >= 0 && scale > 0) (level * 100) / scale else 85
+        } catch (_: Exception) {
+            85
+        }
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val alpha = alphaSpring.value.coerceIn(0f, 1f)
@@ -562,8 +653,8 @@ class DynamicIslandOverlayView(
         val topY = dpToPx(config.topMarginDp)
         val scale = pressScaleSpring.value.coerceIn(0.88f, 1.06f)
 
-        val w = max(dpToPx(24f), widthSpring.value) * scale
-        val h = max(dpToPx(24f), heightSpring.value) * scale
+        val w = max(dpToPx(22f), widthSpring.value) * scale
+        val h = max(dpToPx(22f), heightSpring.value) * scale
         val r = min(radiusSpring.value * scale, min(w, h) / 2f)
 
         pillRect.set(
@@ -582,7 +673,6 @@ class DynamicIslandOverlayView(
         rimPaint.alpha = ((if (previewMode) 220 else if (mode == DisplayMode.EXPANDED) 60 else 38) * alpha).toInt()
         canvas.drawRoundRect(pillRect, r, r, rimPaint)
 
-        // Clip inner content cleanly to the morphing rounded rectangle
         clipPath.reset()
         clipPath.addRoundRect(pillRect, r, r, Path.Direction.CW)
         canvas.clipPath(clipPath)
@@ -594,6 +684,18 @@ class DynamicIslandOverlayView(
                 artist = "Kamera deliğine hizala",
                 art = null,
                 isPlaying = true
+            )
+        } else if (mode == DisplayMode.EXPANDED) {
+            // Idle punch-hole tap quick-peek card
+            val nowTime = timeFormat.format(Date())
+            val pct = readBatteryPct()
+            IslandActivity.Ongoing(
+                id = "idle_peek",
+                appName = "Nuvra",
+                title = "Nuvra • $nowTime",
+                subtitle = "Pil %$pct • Aktif etkinlik yok",
+                icon = null,
+                accentColor = Color.parseColor("#3B82F6")
             )
         } else {
             null
@@ -621,9 +723,8 @@ class DynamicIslandOverlayView(
         val cy = pillRect.centerY()
         val pad = dpToPx(8f)
         val iconSize = min(pillRect.height() - dpToPx(10f), dpToPx(22f))
-
-        // Left side: circular icon / album art / charging dot
         val leftCx = pillRect.left + pad + iconSize / 2f
+
         when (activity) {
             is IslandActivity.Media -> {
                 drawCircularBitmapOrAccent(canvas, activity.art, leftCx, cy, iconSize / 2f, activity.accentColor, alpha)
@@ -726,7 +827,6 @@ class DynamicIslandOverlayView(
             is IslandActivity.Charging -> "Pil seviyesi %${activity.batteryPct}"
         }
 
-        // Top-left artwork / icon
         drawRoundedBitmapOrAccent(
             canvas,
             artBitmap,
@@ -738,7 +838,6 @@ class DynamicIslandOverlayView(
             alpha
         )
 
-        // Title & Subtitle
         val textLeft = pillRect.left + pad + artSize + dpToPx(14f)
         val textRight = pillRect.right - pad - dpToPx(22f)
         val availW = max(dpToPx(80f), textRight - textLeft)
@@ -753,7 +852,6 @@ class DynamicIslandOverlayView(
         val ellipsizedSub = TextUtils.ellipsize(subText, subtitlePaint, availW, TextUtils.TruncateAt.END).toString()
         canvas.drawText(ellipsizedSub, textLeft, headerTop + dpToPx(39f), subtitlePaint)
 
-        // Top-right mini waveform for media
         if (activity is IslandActivity.Media) {
             drawWaveformBars(
                 canvas,
@@ -765,7 +863,6 @@ class DynamicIslandOverlayView(
             )
         }
 
-        // Bottom interactive controls row
         val controlsY = pillRect.bottom - dpToPx(36f)
         if (activity is IslandActivity.Media) {
             val cx = pillRect.centerX()
@@ -808,11 +905,11 @@ class DynamicIslandOverlayView(
             compactTextPaint.alpha = (255 * alpha).toInt()
             compactTextPaint.textAlign = Paint.Align.CENTER
             val ty = controlsY - (compactTextPaint.descent() + compactTextPaint.ascent()) / 2f
-            canvas.drawText("Aç", openBtnRect.centerX(), ty, compactTextPaint)
+            val openLabel = if (activity.id == "idle_peek") "Nuvra'yı Aç" else "Aç"
+            canvas.drawText(openLabel, openBtnRect.centerX(), ty, compactTextPaint)
             canvas.drawText("Kapat", closeBtnRect.centerX(), ty, compactTextPaint)
         }
 
-        // Subtle One UI page dots when multiple live activities exist
         if (persistentActivities.size > 1) {
             val dotR = dpToPx(2.4f)
             val dotGap = dpToPx(8f)
@@ -888,7 +985,7 @@ class DynamicIslandOverlayView(
         playing: Boolean,
         alpha: Float
     ) {
-        accentPaint.color = if (accent == Color.BLACK) Color.parseColor("#60A5FA") else Color.parseColor("#60A5FA")
+        accentPaint.color = Color.parseColor("#60A5FA")
         accentPaint.alpha = (240 * alpha).toInt()
         val barW = dpToPx(2.4f)
         val barGap = dpToPx(4.2f)

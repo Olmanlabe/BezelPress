@@ -90,5 +90,8 @@
     <string name="island_alerts_desc">Gelen mesajları adada şık bir kart olarak önizle</string>
     <string name="island_charge_label">Şarj Animasyonu</string>
     <string name="island_charge_desc">Şarja takıldığında pil yüzdesini adada göster</string>
-    <string name="island_hint_gesture">İpucu: Adaya dokunarak genişletebilir, birden fazla etkinlik varken yatay kaydırarak geçiş yapabilirsin.</string>
+    <string name="island_hint_gesture">İpucu: Hiçbir etkinlik yokken ada kamera deliğinin içinde gizlenir; deliğe dokununca açılır. Birden fazla etkinlik varken yatay kaydırarak geçiş yapabilirsin.</string>
+    <string name="samsung_tips_title">Samsung Çift Bildirim &amp; Now Bar İpucu</string>
+    <string name="samsung_tips_body">• Üstten düşen sistem bildirim balonunu kapatmak için: Bildirim Ayarları → Uygulama bildirimleri → ilgili uygulamada \"Açılır pencere olarak göster\"i kapat (bildirim Nuvra adasında görünmeye devam eder).\n• Kameranın solundaki Samsung Now Bar\'ı kapatmak için: Ayarlar → Kilit ekranı ve AOD → Now Bar → Canlı bildirimleri kapat.</string>
+    <string name="btn_open_system_notif">Sistem Bildirim Ayarlarını Aç</string>
 </resources>

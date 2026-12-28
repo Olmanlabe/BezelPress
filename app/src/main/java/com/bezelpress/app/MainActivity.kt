@@ -174,7 +174,7 @@ class MainActivity : AppCompatActivity(), IslandEventBus.Listener {
         if (svc != null) {
             svc.triggerDemoMusic()
         } else {
-            IslandEventBus.upsertPersistent(
+            IslandEventBus.postTransient(
                 IslandActivity.Media(
                     id = "demo_music",
                     title = "Midnight City",
@@ -182,7 +182,8 @@ class MainActivity : AppCompatActivity(), IslandEventBus.Listener {
                     art = null,
                     isPlaying = true,
                     accentColor = Color.parseColor("#3B82F6")
-                )
+                ),
+                durationMs = 5500L
             )
         }
     }

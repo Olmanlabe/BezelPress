@@ -86,6 +86,14 @@ class IslandSettingsFragment : Fragment(R.layout.fragment_island_settings) {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         }
 
+        view.findViewById<MaterialButton>(R.id.btnOpenSystemNotif).setOnClickListener {
+            try {
+                startActivity(Intent("android.settings.NOTIFICATION_SETTINGS"))
+            } catch (_: Exception) {
+                startActivity(Intent(Settings.ACTION_SETTINGS))
+            }
+        }
+
         switchIslandEnabled.setOnCheckedChangeListener { _, isChecked ->
             if (isUpdatingUi) return@setOnCheckedChangeListener
             saveAndApply(config.copy(enabled = isChecked))
