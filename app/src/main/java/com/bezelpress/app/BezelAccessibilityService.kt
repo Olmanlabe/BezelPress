@@ -11,6 +11,7 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.hardware.camera2.CameraManager
+import android.hardware.display.DisplayManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
@@ -19,8 +20,10 @@ import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.view.Display
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.Surface
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import java.lang.ref.WeakReference
@@ -40,6 +43,8 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
     private val mainHandler = Handler(Looper.getMainLooper())
     private var windowManager: WindowManager? = null
     private var cameraManager: CameraManager? = null
+    private var displayManager: DisplayManager? = null
+    private var lastDisplayRotation: Int = Surface.ROTATION_0
 
     // Bezel Press overlay
     private var bezelView: BezelOverlayView? = null
@@ -54,6 +59,20 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
         DynamicIslandOverlayView.WindowMode.IDLE_HOLE
 
     private var activeTorchCameraId: String? = null
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) {}
+        override fun onDisplayRemoved(displayId: Int) {}
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == Display.DEFAULT_DISPLAY) {
+                val rot = currentDisplayRotation()
+                if (rot != lastDisplayRotation) {
+                    lastDisplayRotation = rot
+                    updateBezelPlacement()
+                }
+            }
+        }
+    }
 
     private val torchCallback = object : CameraManager.TorchCallback() {
         override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
@@ -71,14 +90,15 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
 
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         val updatedBezel = BezelPrefs.load(this)
-        val edgeChanged = updatedBezel.isRightEdge != bezelConfig.isRightEdge
+        val placementChanged = updatedBezel.isRightEdge != bezelConfig.isRightEdge ||
+            updatedBezel.landscapeEnabled != bezelConfig.landscapeEnabled
         bezelConfig = updatedBezel
         bezelView?.updateConfig(bezelConfig)
         if (!bezelConfig.enabled) {
             bezelView?.releaseAllImmediately()
         }
-        if (edgeChanged) {
-            updateBezelGravity()
+        if (placementChanged) {
+            updateBezelPlacement()
         }
 
         val updatedIsland = BezelPrefs.loadIsland(this)
@@ -123,6 +143,8 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
         islandConfig = BezelPrefs.loadIsland(this)
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         cameraManager = getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+        displayManager = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        lastDisplayRotation = currentDisplayRotation()
 
         BezelPrefs.prefs(this).registerOnSharedPreferenceChangeListener(prefsListener)
 
@@ -137,11 +159,23 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
             cameraManager?.registerTorchCallback(torchCallback, mainHandler)
         } catch (_: Exception) {
         }
+        try {
+            displayManager?.registerDisplayListener(displayListener, mainHandler)
+        } catch (_: Exception) {
+        }
 
         attachBezelOverlay()
         attachIslandOverlay()
         IslandEventBus.addListener(this)
         syncDndState()
+    }
+
+    private fun currentDisplayRotation(): Int {
+        return try {
+            displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+        } catch (_: Exception) {
+            Surface.ROTATION_0
+        }
     }
 
     private fun syncDndState() {
@@ -240,7 +274,8 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         val isPortrait = newConfig.orientation == Configuration.ORIENTATION_PORTRAIT
-        bezelView?.setPortrait(isPortrait)
+        lastDisplayRotation = currentDisplayRotation()
+        updateBezelPlacement()
         islandView?.setPortrait(isPortrait)
     }
 
@@ -361,12 +396,14 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
         val wm = windowManager ?: return
         if (bezelView != null) return
 
+        val rotation = currentDisplayRotation()
+        lastDisplayRotation = rotation
+
         val view = BezelOverlayView(this).apply {
             updateConfig(bezelConfig)
-            setPortrait(resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT)
+            setDisplayRotation(rotation)
         }
 
-        val stripWidthPx = (52f * resources.displayMetrics.density).toInt()
         val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -374,19 +411,16 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
             WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
 
         val params = WindowManager.LayoutParams(
-            stripWidthPx,
-            WindowManager.LayoutParams.MATCH_PARENT,
+            1,
+            1,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             flags,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = if (bezelConfig.isRightEdge) {
-                Gravity.END or Gravity.TOP
-            } else {
-                Gravity.START or Gravity.TOP
-            }
             applyCutoutMode(this)
         }
+
+        applyBezelEdgeParams(params, rotation)
 
         try {
             wm.addView(view, params)
@@ -395,6 +429,47 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
         } catch (_: Exception) {
             bezelView = null
             bezelParams = null
+        }
+    }
+
+    private fun applyBezelEdgeParams(params: WindowManager.LayoutParams, rotation: Int) {
+        val stripPx = (52f * resources.displayMetrics.density).toInt()
+        val (edge, _) = BezelOverlayView.resolvePlacement(rotation, bezelConfig.isRightEdge)
+        when (edge) {
+            BezelOverlayView.ScreenEdge.RIGHT -> {
+                params.width = stripPx
+                params.height = WindowManager.LayoutParams.MATCH_PARENT
+                params.gravity = Gravity.END or Gravity.TOP
+            }
+            BezelOverlayView.ScreenEdge.LEFT -> {
+                params.width = stripPx
+                params.height = WindowManager.LayoutParams.MATCH_PARENT
+                params.gravity = Gravity.START or Gravity.TOP
+            }
+            BezelOverlayView.ScreenEdge.TOP -> {
+                params.width = WindowManager.LayoutParams.MATCH_PARENT
+                params.height = stripPx
+                params.gravity = Gravity.TOP or Gravity.START
+            }
+            BezelOverlayView.ScreenEdge.BOTTOM -> {
+                params.width = WindowManager.LayoutParams.MATCH_PARENT
+                params.height = stripPx
+                params.gravity = Gravity.BOTTOM or Gravity.START
+            }
+        }
+    }
+
+    private fun updateBezelPlacement() {
+        val wm = windowManager ?: return
+        val view = bezelView ?: return
+        val params = bezelParams ?: return
+        val rotation = currentDisplayRotation()
+
+        view.setDisplayRotation(rotation)
+        applyBezelEdgeParams(params, rotation)
+        try {
+            wm.updateViewLayout(view, params)
+        } catch (_: Exception) {
         }
     }
 
@@ -532,22 +607,6 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
         }
     }
 
-    private fun updateBezelGravity() {
-        val wm = windowManager ?: return
-        val view = bezelView ?: return
-        val params = bezelParams ?: return
-
-        params.gravity = if (bezelConfig.isRightEdge) {
-            Gravity.END or Gravity.TOP
-        } else {
-            Gravity.START or Gravity.TOP
-        }
-        try {
-            wm.updateViewLayout(view, params)
-        } catch (_: Exception) {
-        }
-    }
-
     private fun detachOverlays() {
         val wm = windowManager ?: return
         bezelView?.let { try { wm.removeViewImmediate(it) } catch (_: Exception) {} }
@@ -595,6 +654,10 @@ class BezelAccessibilityService : AccessibilityService(), IslandEventBus.Listene
         IslandEventBus.removeListener(this)
         try {
             cameraManager?.unregisterTorchCallback(torchCallback)
+        } catch (_: Exception) {
+        }
+        try {
+            displayManager?.unregisterDisplayListener(displayListener)
         } catch (_: Exception) {
         }
         try {

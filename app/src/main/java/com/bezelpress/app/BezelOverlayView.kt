@@ -7,21 +7,58 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.os.SystemClock
 import android.view.Choreographer
+import android.view.Surface
 import android.view.View
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.sqrt
 
 /**
- * Renders the iOS 18-style pure-black bezel bulge animation along the left or right screen edge
- * using a frame-rate-independent damped spring integrator (60/90/120Hz smooth, 0% CPU when idle).
+ * Renders the iOS 18-style pure-black bezel bulge animation along whichever screen edge
+ * currently hosts the physical volume buttons (Portrait Left/Right and Landscape Top/Bottom),
+ * preserving the user's portrait calibration across all 4 display rotations (0/90/180/270).
  */
 class BezelOverlayView(context: Context) : View(context) {
+
+    enum class ScreenEdge {
+        LEFT,
+        RIGHT,
+        TOP,
+        BOTTOM
+    }
 
     companion object {
         // Ensures even ultra-quick tap-and-release clicks reach full visible peak before returning.
         private const val MIN_VISIBLE_HOLD_MS = 145L
         private const val SAFETY_AUTO_RELEASE_MS = 3500L
+
+        /**
+         * Maps the user's portrait-calibrated physical button side (left/right) and the current
+         * display rotation (Surface.ROTATION_*) to the exact screen edge & axis direction.
+         *
+         * Returns Pair(screenEdge, invertAxis) where invertAxis=true means 0%..100% runs
+         * from bottom->top (ROTATION_180) or right->left (ROTATION_270).
+         */
+        fun resolvePlacement(rotation: Int, isRightEdge: Boolean): Pair<ScreenEdge, Boolean> {
+            return when (rotation) {
+                Surface.ROTATION_90 -> {
+                    // Phone top is on the LEFT of landscape screen
+                    if (isRightEdge) ScreenEdge.TOP to false else ScreenEdge.BOTTOM to false
+                }
+                Surface.ROTATION_180 -> {
+                    // Upside-down portrait
+                    if (isRightEdge) ScreenEdge.LEFT to true else ScreenEdge.RIGHT to true
+                }
+                Surface.ROTATION_270 -> {
+                    // Phone top is on the RIGHT of landscape screen
+                    if (isRightEdge) ScreenEdge.BOTTOM to true else ScreenEdge.TOP to true
+                }
+                else -> {
+                    // Surface.ROTATION_0 (Normal portrait)
+                    if (isRightEdge) ScreenEdge.RIGHT to false else ScreenEdge.LEFT to false
+                }
+            }
+        }
     }
 
     private class SpringState {
@@ -30,7 +67,6 @@ class BezelOverlayView(context: Context) : View(context) {
         var target: Float = 0f
 
         fun step(dt: Float): Boolean {
-            // Snappy spring when pressing in, silky smooth elastic return when releasing
             val stiffness = if (target > 0.5f) 680f else 400f
             val dampingRatio = if (target > 0.5f) 0.78f else 0.86f
             val damping = 2f * dampingRatio * sqrt(stiffness)
@@ -39,7 +75,6 @@ class BezelOverlayView(context: Context) : View(context) {
             velocity += force * dt
             value += velocity * dt
 
-            // Clamp tiny negative overshoot so bulge never inverts past the screen edge
             if (value < 0f && target == 0f) {
                 value = 0f
                 velocity = 0f
@@ -64,8 +99,6 @@ class BezelOverlayView(context: Context) : View(context) {
         style = Paint.Style.FILL
     }
 
-    // Subtle rim highlight shown ONLY during calibration preview so the black bulge
-    // remains clearly visible against the dark calibration screen.
     private val previewRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(180, 59, 130, 246)
         style = Paint.Style.STROKE
@@ -84,7 +117,7 @@ class BezelOverlayView(context: Context) : View(context) {
 
     private var config: BezelConfig = BezelConfig()
     private var previewMode: Boolean = false
-    private var isPortrait: Boolean = true
+    private var displayRotation: Int = Surface.ROTATION_0
 
     private var isLoopRunning = false
     private var lastFrameNanos = 0L
@@ -149,12 +182,9 @@ class BezelOverlayView(context: Context) : View(context) {
         invalidate()
     }
 
-    fun setPortrait(portrait: Boolean) {
-        if (isPortrait != portrait) {
-            isPortrait = portrait
-            if (!portrait) {
-                releaseAllImmediately()
-            }
+    fun setDisplayRotation(rotation: Int) {
+        if (displayRotation != rotation) {
+            displayRotation = rotation
             invalidate()
         }
     }
@@ -263,24 +293,32 @@ class BezelOverlayView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (!isPortrait) return
         if (!upSpring.isActive() && !downSpring.isActive()) return
 
-        val h = height.toFloat()
-        if (h <= 0f) return
+        val (edge, invertAxis) = resolvePlacement(displayRotation, config.isRightEdge)
+        val isHorizontal = (edge == ScreenEdge.TOP || edge == ScreenEdge.BOTTOM)
+        if (isHorizontal && !config.landscapeEnabled) return
+
+        val axisLength = if (isHorizontal) width.toFloat() else height.toFloat()
+        if (axisLength <= 0f) return
 
         val lengthPx = dpToPx(config.buttonLengthDp)
         val maxDepthPx = dpToPx(config.depthDp)
         val spreadPx = dpToPx(config.spreadDp)
 
+        fun posFromPercent(percent: Float): Float {
+            val mapped = if (invertAxis) (100f - percent) else percent
+            return axisLength * (mapped / 100f)
+        }
+
         if (config.isSplitButtons) {
-            // Independent Volume Up position
             val upProgress = upSpring.value
             if (upProgress > 0.002f) {
-                val upCenterY = h * (config.upYPercent / 100f)
-                drawBulge(
+                val upCenter = posFromPercent(config.upYPercent)
+                drawEdgeBulge(
                     canvas = canvas,
-                    centerY = upCenterY,
+                    edge = edge,
+                    centerOnAxis = upCenter,
                     lengthPx = lengthPx,
                     depthPx = maxDepthPx * upProgress,
                     spreadPx = spreadPx,
@@ -288,13 +326,13 @@ class BezelOverlayView(context: Context) : View(context) {
                 )
             }
 
-            // Independent Volume Down position
             val downProgress = downSpring.value
             if (downProgress > 0.002f) {
-                val downCenterY = h * (config.downYPercent / 100f)
-                drawBulge(
+                val downCenter = posFromPercent(config.downYPercent)
+                drawEdgeBulge(
                     canvas = canvas,
-                    centerY = downCenterY,
+                    edge = edge,
+                    centerOnAxis = downCenter,
                     lengthPx = lengthPx,
                     depthPx = maxDepthPx * downProgress,
                     spreadPx = spreadPx,
@@ -302,13 +340,13 @@ class BezelOverlayView(context: Context) : View(context) {
                 )
             }
         } else {
-            // Unified single-rocker bulge centered at upYPercent
             val combinedProgress = max(upSpring.value, downSpring.value)
             if (combinedProgress > 0.002f) {
-                val centerY = h * (config.upYPercent / 100f)
-                drawBulge(
+                val center = posFromPercent(config.upYPercent)
+                drawEdgeBulge(
                     canvas = canvas,
-                    centerY = centerY,
+                    edge = edge,
+                    centerOnAxis = center,
                     lengthPx = lengthPx * 2f,
                     depthPx = maxDepthPx * combinedProgress,
                     spreadPx = spreadPx,
@@ -318,17 +356,39 @@ class BezelOverlayView(context: Context) : View(context) {
         }
     }
 
-    private fun drawBulge(
+    private fun drawEdgeBulge(
         canvas: Canvas,
-        centerY: Float,
+        edge: ScreenEdge,
+        centerOnAxis: Float,
         lengthPx: Float,
         depthPx: Float,
         spreadPx: Float,
         previewLabel: String?
     ) {
         if (depthPx <= 0.1f) return
+        when (edge) {
+            ScreenEdge.LEFT, ScreenEdge.RIGHT -> drawVerticalBulge(
+                canvas, isRight = (edge == ScreenEdge.RIGHT),
+                centerY = centerOnAxis, lengthPx = lengthPx,
+                depthPx = depthPx, spreadPx = spreadPx, previewLabel = previewLabel
+            )
+            ScreenEdge.TOP, ScreenEdge.BOTTOM -> drawHorizontalBulge(
+                canvas, isBottom = (edge == ScreenEdge.BOTTOM),
+                centerX = centerOnAxis, lengthPx = lengthPx,
+                depthPx = depthPx, spreadPx = spreadPx, previewLabel = previewLabel
+            )
+        }
+    }
 
-        val isRight = config.isRightEdge
+    private fun drawVerticalBulge(
+        canvas: Canvas,
+        isRight: Boolean,
+        centerY: Float,
+        lengthPx: Float,
+        depthPx: Float,
+        spreadPx: Float,
+        previewLabel: String?
+    ) {
         val edgeX = if (isRight) width.toFloat() else 0f
         val bleedX = if (isRight) width.toFloat() + dpToPx(2f) else -dpToPx(2f)
         val dir = if (isRight) -1f else 1f
@@ -344,24 +404,17 @@ class BezelOverlayView(context: Context) : View(context) {
         path.reset()
         path.moveTo(bleedX, yStart)
         path.lineTo(edgeX, yStart)
-
-        // Smooth S-curve from bezel edge into the upper crest
         path.cubicTo(
             edgeX, yStart + spreadPx * 0.56f,
             peakX, yTop - spreadPx * 0.44f,
             peakX, yTop
         )
-
-        // Subtle organic convex bow across the physical button span
         path.quadTo(bowX, centerY, peakX, yBottom)
-
-        // Smooth S-curve returning flush into the bezel edge
         path.cubicTo(
             peakX, yBottom + spreadPx * 0.44f,
             edgeX, yEnd - spreadPx * 0.56f,
             edgeX, yEnd
         )
-
         path.lineTo(bleedX, yEnd)
         path.close()
 
@@ -387,6 +440,69 @@ class BezelOverlayView(context: Context) : View(context) {
                 val labelX = edgeX + dir * (depthPx + dpToPx(8f))
                 val textY = centerY - (previewLabelPaint.descent() + previewLabelPaint.ascent()) / 2f
                 canvas.drawText(previewLabel, labelX, textY, previewLabelPaint)
+            }
+        }
+    }
+
+    private fun drawHorizontalBulge(
+        canvas: Canvas,
+        isBottom: Boolean,
+        centerX: Float,
+        lengthPx: Float,
+        depthPx: Float,
+        spreadPx: Float,
+        previewLabel: String?
+    ) {
+        val edgeY = if (isBottom) height.toFloat() else 0f
+        val bleedY = if (isBottom) height.toFloat() + dpToPx(2f) else -dpToPx(2f)
+        val dir = if (isBottom) -1f else 1f
+        val peakY = edgeY + dir * depthPx
+        val bowY = peakY + dir * (depthPx * 0.08f)
+
+        val halfLen = lengthPx / 2f
+        val xLeft = centerX - halfLen
+        val xRight = centerX + halfLen
+        val xStart = xLeft - spreadPx
+        val xEnd = xRight + spreadPx
+
+        path.reset()
+        path.moveTo(xStart, bleedY)
+        path.lineTo(xStart, edgeY)
+        path.cubicTo(
+            xStart + spreadPx * 0.56f, edgeY,
+            xLeft - spreadPx * 0.44f, peakY,
+            xLeft, peakY
+        )
+        path.quadTo(centerX, bowY, xRight, peakY)
+        path.cubicTo(
+            xRight + spreadPx * 0.44f, peakY,
+            xEnd - spreadPx * 0.56f, edgeY,
+            xEnd, edgeY
+        )
+        path.lineTo(xEnd, bleedY)
+        path.close()
+
+        canvas.drawPath(path, fillPaint)
+
+        if (previewMode) {
+            rimPath.reset()
+            rimPath.moveTo(xStart, edgeY)
+            rimPath.cubicTo(
+                xStart + spreadPx * 0.56f, edgeY,
+                xLeft - spreadPx * 0.44f, peakY,
+                xLeft, peakY
+            )
+            rimPath.quadTo(centerX, bowY, xRight, peakY)
+            rimPath.cubicTo(
+                xRight + spreadPx * 0.44f, peakY,
+                xEnd - spreadPx * 0.56f, edgeY,
+                xEnd, edgeY
+            )
+            canvas.drawPath(rimPath, previewRimPaint)
+
+            if (previewLabel != null && depthPx >= dpToPx(6f)) {
+                val labelY = edgeY + dir * (depthPx + dpToPx(10f))
+                canvas.drawText(previewLabel, centerX, labelY, previewLabelPaint)
             }
         }
     }

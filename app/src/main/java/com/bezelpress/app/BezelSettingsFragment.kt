@@ -35,6 +35,7 @@ class BezelSettingsFragment : Fragment(R.layout.fragment_bezel_settings) {
     private lateinit var valDepth: TextView
     private lateinit var valSpread: TextView
 
+    private lateinit var switchBezelLandscape: MaterialSwitch
     private lateinit var switchHaptic: MaterialSwitch
 
     private var config: BezelConfig = BezelConfig()
@@ -71,6 +72,7 @@ class BezelSettingsFragment : Fragment(R.layout.fragment_bezel_settings) {
         valDepth = view.findViewById(R.id.valDepth)
         valSpread = view.findViewById(R.id.valSpread)
 
+        switchBezelLandscape = view.findViewById(R.id.switchBezelLandscape)
         switchHaptic = view.findViewById(R.id.switchHaptic)
         val btnReset = view.findViewById<MaterialButton>(R.id.btnReset)
 
@@ -131,6 +133,11 @@ class BezelSettingsFragment : Fragment(R.layout.fragment_bezel_settings) {
             saveAndApply(config.copy(spreadDp = value))
         }
 
+        switchBezelLandscape.setOnCheckedChangeListener { _, isChecked ->
+            if (isUpdatingUi) return@setOnCheckedChangeListener
+            saveAndApply(config.copy(landscapeEnabled = isChecked))
+        }
+
         switchHaptic.setOnCheckedChangeListener { _, isChecked ->
             if (isUpdatingUi) return@setOnCheckedChangeListener
             saveAndApply(config.copy(hapticEnabled = isChecked))
@@ -173,6 +180,7 @@ class BezelSettingsFragment : Fragment(R.layout.fragment_bezel_settings) {
         sliderDepth.value = c.depthDp
         sliderSpread.value = c.spreadDp
 
+        switchBezelLandscape.isChecked = c.landscapeEnabled
         switchHaptic.isChecked = c.hapticEnabled
         updateModeVisibility(c.isSplitButtons)
         updateLabels(c)

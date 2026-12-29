@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 
 data class BezelConfig(
     val enabled: Boolean = true,
+    val landscapeEnabled: Boolean = true,
     val isRightEdge: Boolean = true,
     val isSplitButtons: Boolean = true,
     val upYPercent: Float = 28f,
@@ -65,6 +66,7 @@ object BezelPrefs {
 
     // Bezel Press keys
     private const val KEY_BEZEL_ENABLED = "bezel_enabled"
+    private const val KEY_BEZEL_LANDSCAPE = "bezel_landscape_enabled"
     private const val KEY_RIGHT_EDGE = "is_right_edge"
     private const val KEY_SPLIT_BUTTONS = "is_split_buttons"
     private const val KEY_UP_Y_PERCENT = "up_y_percent"
@@ -126,6 +128,7 @@ object BezelPrefs {
 
         return BezelConfig(
             enabled = p.getBoolean(KEY_BEZEL_ENABLED, true),
+            landscapeEnabled = p.getBoolean(KEY_BEZEL_LANDSCAPE, true),
             isRightEdge = p.getBoolean(KEY_RIGHT_EDGE, true),
             isSplitButtons = p.getBoolean(KEY_SPLIT_BUTTONS, true),
             upYPercent = p.getFloat(KEY_UP_Y_PERCENT, defaultUp).coerceIn(5f, 90f),
@@ -140,6 +143,7 @@ object BezelPrefs {
     fun save(context: Context, config: BezelConfig) {
         prefs(context).edit()
             .putBoolean(KEY_BEZEL_ENABLED, config.enabled)
+            .putBoolean(KEY_BEZEL_LANDSCAPE, config.landscapeEnabled)
             .putBoolean(KEY_RIGHT_EDGE, config.isRightEdge)
             .putBoolean(KEY_SPLIT_BUTTONS, config.isSplitButtons)
             .putFloat(KEY_UP_Y_PERCENT, config.upYPercent.coerceIn(5f, 90f))
